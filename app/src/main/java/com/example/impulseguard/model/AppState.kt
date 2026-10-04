@@ -1,14 +1,20 @@
 package com.example.impulseguard.model
 
-import java.text.NumberFormat
-import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
-private val EN_IN: Locale = Locale.Builder().setLanguage("en").setRegion("IN").build()
-
+/**
+ * Indian digit grouping (1,00,000). Done by hand rather than via NumberFormat: the
+ * JDK's DecimalFormat can't express the 3-then-2 grouping at all, and on Android
+ * the result depends on the device's locale data.
+ */
 fun formatRupees(n: Int): String {
-    val nf = NumberFormat.getNumberInstance(EN_IN)
-    return nf.format(n)
+    val digits = abs(n.toLong()).toString()
+    val sign = if (n < 0) "-" else ""
+    if (digits.length <= 3) return sign + digits
+    val head = digits.dropLast(3)
+    val pairs = head.reversed().chunked(2).joinToString(",").reversed()
+    return "$sign$pairs,${digits.takeLast(3)}"
 }
 
 fun timeAgoLabel(timestampMillis: Long, nowMillis: Long = System.currentTimeMillis()): String {
@@ -20,13 +26,19 @@ fun timeAgoLabel(timestampMillis: Long, nowMillis: Long = System.currentTimeMill
         minutes < 1 -> "Just now"
         minutes < 60 -> "$minutes min ago"
         hours < 24 -> if (hours == 1L) "1 hour ago" else "$hours hours ago"
-        days < 1 -> "Today"
         days == 1L -> "1 day ago"
         else -> "$days days ago"
     }
 }
 
 enum class ColorRole { ACCENT, ACCENT2 }
+
+enum class AppCategory(val label: String) {
+    FOOD_DELIVERY("Food delivery"),
+    SHOPPING("Shopping"),
+    OTHER("Other"),
+}
+
 enum class PurchaseTag { IMPULSE, PLANNED, REGRET }
 enum class PurchaseSource { MANUAL, NOTIFICATION }
 enum class Stage { LOADING, ONBOARDING, APP }
@@ -37,7 +49,7 @@ data class LastPurchase(val amount: Int, val daysAgo: Int, val tag: PurchaseTag)
 data class WatchedApp(
     val id: String,
     val name: String,
-    val category: String,
+    val category: AppCategory,
     val initial: String,
     val colorRole: ColorRole,
     val weeklyLimit: Int,
@@ -47,10 +59,10 @@ data class WatchedApp(
 /** Real, well-known package names — matched against the actual foreground app on-device. */
 object DefaultWatchedApps {
     val CATALOG = listOf(
-        WatchedApp("com.application.zomato", "Zomato", "Food delivery", "Z", ColorRole.ACCENT, 2000, true),
-        WatchedApp("in.swiggy.android", "Swiggy", "Food delivery", "S", ColorRole.ACCENT, 1500, true),
-        WatchedApp("in.amazon.mShop.android.shopping", "Amazon", "Shopping", "A", ColorRole.ACCENT2, 3000, true),
-        WatchedApp("com.myntra.android", "Myntra", "Shopping", "M", ColorRole.ACCENT2, 2000, false),
+        WatchedApp("com.application.zomato", "Zomato", AppCategory.FOOD_DELIVERY, "Z", ColorRole.ACCENT, 2000, true),
+        WatchedApp("in.swiggy.android", "Swiggy", AppCategory.FOOD_DELIVERY, "S", ColorRole.ACCENT, 1500, true),
+        WatchedApp("in.amazon.mShop.android.shopping", "Amazon", AppCategory.SHOPPING, "A", ColorRole.ACCENT2, 3000, true),
+        WatchedApp("com.myntra.android", "Myntra", AppCategory.SHOPPING, "M", ColorRole.ACCENT2, 2000, false),
     )
 }
 
@@ -74,16 +86,22 @@ data class PermissionItem(
     val why: String,
 )
 
-data class OverlaySession(
+/** Everything the pause screen shows. [sessionId] is null for an in-app preview. */
+data class OverlayDecision(
     val appId: String,
-    val sessionId: Long,
+    val appName: String,
+    val initial: String,
+    val colorRole: ColorRole,
+    val sessionId: Long?,
+    val opensToday: Int,
     val opensThisMonth: Int,
     val spentThisMonth: Int,
-    val lastPurchase: LastPurchase?,
-    val countdown: Int,
+    val lastImpulse: LastPurchase?,
+    val pattern: String?,
+    val limitWarning: String?,
 )
 
-data class MockAppSession(val appId: String, val sessionId: Long, val intendedTag: String) // "planned" | "browsing"
+data class DayCount(val dayStart: Long, val count: Int)
 
 fun tagLabel(tag: PurchaseTag): String = when (tag) {
     PurchaseTag.IMPULSE -> "Impulse"

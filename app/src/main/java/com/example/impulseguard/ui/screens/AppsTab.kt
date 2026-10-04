@@ -1,5 +1,6 @@
 package com.example.impulseguard.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -10,64 +11,86 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.impulseguard.viewmodel.ImpulseViewModel
-import com.example.impulseguard.model.ColorRole
+import com.example.impulseguard.model.AppCategory
+import com.example.impulseguard.model.WatchedApp
 import com.example.impulseguard.model.formatRupees
 import com.example.impulseguard.ui.components.IconBadge
 import com.example.impulseguard.ui.components.OrganicCard
 import com.example.impulseguard.ui.components.OrganicSwitch
 import com.example.impulseguard.ui.components.SecondaryButton
-import com.example.impulseguard.ui.theme.Accent2_200
-import com.example.impulseguard.ui.theme.Accent2_800
-import com.example.impulseguard.ui.theme.Accent200
-import com.example.impulseguard.ui.theme.Accent800
+import com.example.impulseguard.ui.theme.Accent700
+import com.example.impulseguard.ui.theme.ColorAccent
+import com.example.impulseguard.ui.theme.ColorBg
+import com.example.impulseguard.ui.theme.ColorSurface
 import com.example.impulseguard.ui.theme.ColorText
 import com.example.impulseguard.ui.theme.FigtreeFamily
 import com.example.impulseguard.ui.theme.HeadingSm
+import com.example.impulseguard.ui.theme.Neutral300
+import com.example.impulseguard.ui.theme.Radius
 import com.example.impulseguard.util.InstalledApp
 import com.example.impulseguard.util.getInstalledLaunchableApps
+import com.example.impulseguard.viewmodel.ImpulseViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun AppsTab(state: ImpulseViewModel) {
-    val context = LocalContext.current
     var showPicker by remember { mutableStateOf(false) }
-    var installedApps by remember { mutableStateOf<List<InstalledApp>>(emptyList()) }
+    var editing by remember { mutableStateOf<WatchedApp?>(null) }
 
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 24.dp),
+        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 24.dp),
     ) {
         Text("Watched apps", style = HeadingSm.copy(fontSize = 26.sp), color = ColorText, modifier = Modifier.padding(bottom = 4.dp))
-        Text("Only these apps trigger a pause. Add or remove anytime.", fontFamily = FigtreeFamily, fontSize = 13.5.sp, color = ColorText.copy(alpha = 0.7f), modifier = Modifier.padding(bottom = 18.dp))
+        Text(
+            "Only these apps trigger a pause. Tap one to change its weekly limit or remove it.",
+            fontFamily = FigtreeFamily, fontSize = 13.5.sp, color = ColorText.copy(alpha = 0.7f),
+            modifier = Modifier.padding(bottom = 18.dp),
+        )
+
+        if (state.watchedApps.isEmpty()) {
+            Text(
+                "No apps watched. Add one below to start.",
+                fontFamily = FigtreeFamily, fontSize = 13.sp, color = ColorText.copy(alpha = 0.6f),
+                modifier = Modifier.padding(bottom = 10.dp),
+            )
+        }
 
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             state.watchedApps.forEach { app ->
-                val (bg, fg) = when (app.colorRole) {
-                    ColorRole.ACCENT -> Accent200 to Accent800
-                    ColorRole.ACCENT2 -> Accent2_200 to Accent2_800
-                }
-                OrganicCard(modifier = Modifier.fillMaxWidth()) {
+                val (bg, fg) = roleColors(app.colorRole)
+                val installed = app.id in state.installedPackages
+                OrganicCard(onClick = { editing = app }, modifier = Modifier.fillMaxWidth()) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         IconBadge(app.initial, bg, fg)
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(app.name, fontFamily = FigtreeFamily, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, fontSize = 14.5.sp, color = ColorText)
-                            Text("${app.category} · ₹${formatRupees(app.weeklyLimit)}/wk limit", fontFamily = FigtreeFamily, fontSize = 12.sp, color = ColorText.copy(alpha = 0.6f))
+                            Text(app.name, fontFamily = FigtreeFamily, fontWeight = FontWeight.Bold, fontSize = 14.5.sp, color = ColorText)
+                            Text(
+                                "${app.category.label} · ₹${formatRupees(app.weeklyLimit)}/wk limit" +
+                                    if (installed) "" else " · not installed",
+                                fontFamily = FigtreeFamily, fontSize = 12.sp, color = ColorText.copy(alpha = 0.6f),
+                            )
                         }
                         OrganicSwitch(checked = app.enabled, onToggle = { state.toggleAppEnabled(app.id) })
                     }
@@ -77,40 +100,146 @@ fun AppsTab(state: ImpulseViewModel) {
 
         SecondaryButton(
             text = "+ Add another app",
-            onClick = {
-                installedApps = getInstalledLaunchableApps(context)
-                showPicker = true
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 16.dp),
+            onClick = { showPicker = true },
+            modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
         )
     }
 
     if (showPicker) {
-        val watchedIds = state.watchedApps.map { it.id }.toSet()
-        AlertDialog(
-            onDismissRequest = { showPicker = false },
-            title = { Text("Select an app to watch") },
-            text = {
-                LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
-                    items(installedApps.filter { it.packageName !in watchedIds }) { app ->
+        AddAppDialog(
+            watchedIds = state.watchedApps.map { it.id }.toSet(),
+            onAdd = { app, category ->
+                state.addWatchedApp(app.packageName, app.name, category)
+                showPicker = false
+            },
+            onDismiss = { showPicker = false },
+        )
+    }
+
+    editing?.let { app ->
+        EditAppDialog(
+            app = app,
+            onSave = { limit ->
+                state.setWeeklyLimit(app.id, limit)
+                editing = null
+            },
+            onRemove = {
+                state.removeWatchedApp(app.id)
+                editing = null
+            },
+            onDismiss = { editing = null },
+        )
+    }
+}
+
+@Composable
+private fun AddAppDialog(
+    watchedIds: Set<String>,
+    onAdd: (InstalledApp, AppCategory) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    var apps by remember { mutableStateOf<List<InstalledApp>?>(null) }
+    var category by remember { mutableStateOf(AppCategory.SHOPPING) }
+    LaunchedEffect(Unit) {
+        apps = withContext(Dispatchers.IO) { getInstalledLaunchableApps(context) }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add an app to watch") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Category — sets which weekly limit applies", fontFamily = FigtreeFamily, fontSize = 12.sp, color = ColorText.copy(alpha = 0.7f))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AppCategory.entries.forEach { c ->
                         Text(
-                            text = app.name,
+                            c.label,
+                            fontFamily = FigtreeFamily, fontSize = 12.sp,
+                            color = if (c == category) ColorBg else ColorText,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    state.addWatchedApp(app.packageName, app.name)
-                                    showPicker = false
-                                }
-                                .padding(vertical = 12.dp),
+                                .clip(RoundedCornerShape(Radius.pill))
+                                .background(if (c == category) ColorAccent else ColorSurface)
+                                .clickable { category = c }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
                         )
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showPicker = false }) { Text("Cancel") }
-            },
-        )
-    }
+                val list = apps
+                if (list == null) {
+                    Text("Loading apps…", fontFamily = FigtreeFamily, fontSize = 13.sp)
+                } else {
+                    val available = list.filter { it.packageName !in watchedIds }
+                    if (available.isEmpty()) Text("Every installed app is already watched.", fontFamily = FigtreeFamily, fontSize = 13.sp)
+                    LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                        items(available, key = { it.packageName }) { app ->
+                            Text(
+                                app.name,
+                                modifier = Modifier.fillMaxWidth().clickable { onAdd(app, category) }.padding(vertical = 12.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun EditAppDialog(
+    app: WatchedApp,
+    onSave: (Int) -> Unit,
+    onRemove: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var limit by remember(app.id) { mutableFloatStateOf(app.weeklyLimit.toFloat()) }
+    var confirmRemove by remember(app.id) { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(app.name) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (confirmRemove) {
+                    Text(
+                        "Stop watching ${app.name}? Its sessions and logged purchases are deleted too.",
+                        fontFamily = FigtreeFamily, fontSize = 14.sp,
+                    )
+                } else {
+                    Text("Weekly limit: ₹${formatRupees(limit.toInt())}", fontFamily = FigtreeFamily, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Accent700)
+                    Slider(
+                        value = limit,
+                        onValueChange = { limit = (it / 100).toInt() * 100f },
+                        valueRange = 500f..10_000f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = ColorAccent,
+                            activeTrackColor = ColorAccent,
+                            inactiveTrackColor = Neutral300,
+                            activeTickColor = androidx.compose.ui.graphics.Color.Transparent,
+                            inactiveTickColor = androidx.compose.ui.graphics.Color.Transparent,
+                        ),
+                    )
+                    Text(
+                        "Crossing it makes the pause screen appear on every open, whatever your daily threshold.",
+                        fontFamily = FigtreeFamily, fontSize = 12.sp, color = ColorText.copy(alpha = 0.6f),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (confirmRemove) {
+                TextButton(onClick = onRemove) { Text("Remove") }
+            } else {
+                TextButton(onClick = { onSave(limit.toInt()) }) { Text("Save") }
+            }
+        },
+        dismissButton = {
+            if (confirmRemove) {
+                TextButton(onClick = { confirmRemove = false }) { Text("Keep") }
+            } else {
+                TextButton(onClick = { confirmRemove = true }) { Text("Remove app") }
+            }
+        },
+    )
 }

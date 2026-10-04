@@ -1,87 +1,116 @@
 package com.example.impulseguard.service
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.PixelFormat
-import android.os.Build
+import android.os.Looper
+import android.view.KeyEvent
 import android.view.WindowManager
+import android.widget.FrameLayout
+import androidx.annotation.MainThread
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
-import com.example.impulseguard.data.OverlayDecision
+import com.example.impulseguard.model.OverlayDecision
 import com.example.impulseguard.ui.screens.InterceptionOverlayContent
 import com.example.impulseguard.ui.theme.ImpulseGuardTheme
 
-/** Draws the real interception pause screen as a [WindowManager] overlay on top
- * of whatever app the user just opened — requires SYSTEM_ALERT_WINDOW. Never
- * blocks: both actions, and the OS back gesture, simply dismiss it. */
+/**
+ * Draws the interception pause screen as a [WindowManager] overlay on top of the
+ * app the user just opened — requires SYSTEM_ALERT_WINDOW. Never a hard block:
+ * both buttons and the system back gesture dismiss it, and it's taken down
+ * automatically if the user leaves the app it's about. Main-thread only.
+ */
 object OverlayController {
-    private var composeView: ComposeView? = null
+    private var root: FrameLayout? = null
     private var owner: OverlayLifecycleOwner? = null
     private var windowManager: WindowManager? = null
 
-    fun show(context: Context, decision: OverlayDecision, streakCurrentRun: Int) {
-        dismiss() // never stack two overlays
+    /** Package the visible pause screen is about, or null if none is showing. */
+    var showingFor: String? = null
+        private set
 
-        val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    @MainThread
+    fun show(context: Context, decision: OverlayDecision, streakCurrentRun: Int) {
+        checkMainThread()
+        dismiss() // never stack two
+
+        val wm = context.getSystemService(WindowManager::class.java)
         val overlayOwner = OverlayLifecycleOwner().apply {
             performRestore()
             handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
         }
-        val view = ComposeView(context).apply {
+        val compose = ComposeView(context).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setViewTreeLifecycleOwner(overlayOwner)
-            setViewTreeViewModelStoreOwner(overlayOwner)
-            setViewTreeSavedStateRegistryOwner(overlayOwner)
             setContent {
                 ImpulseGuardTheme {
                     InterceptionOverlayContent(
-                        appName = decision.appName,
-                        initial = decision.initial,
-                        colorRole = decision.colorRole,
-                        opensThisMonth = decision.opensThisMonth,
-                        spentThisMonth = decision.spentThisMonth,
-                        lastPurchase = decision.lastPurchase,
+                        decision = decision,
                         streakCurrentRun = streakCurrentRun,
-                        onContinuePlanned = { dismiss() },
-                        onContinueBrowsing = { dismiss() },
+                        onContinuePlanned = ::dismiss,
+                        onContinueBrowsing = ::dismiss,
                     )
                 }
             }
+        }
+        val container = BackDismissFrameLayout(context, onBack = ::dismiss).apply {
+            // Compose looks these up from the view tree; there's no Activity to inherit them from.
+            setViewTreeLifecycleOwner(overlayOwner)
+            setViewTreeViewModelStoreOwner(overlayOwner)
+            setViewTreeSavedStateRegistryOwner(overlayOwner)
+            addView(compose)
         }
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            } else {
-                @Suppress("DEPRECATION")
-                WindowManager.LayoutParams.TYPE_PHONE
-            },
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         )
-
-        runCatching { wm.addView(view, params) }.onFailure { return }
+        try {
+            wm.addView(container, params)
+        } catch (_: RuntimeException) {
+            // Permission revoked between check and add (BadTokenException / SecurityException).
+            overlayOwner.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+            return
+        }
         overlayOwner.handleLifecycleEvent(Lifecycle.Event.ON_START)
         overlayOwner.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
 
-        composeView = view
+        root = container
         owner = overlayOwner
         windowManager = wm
+        showingFor = decision.appId
     }
 
+    @MainThread
     fun dismiss() {
-        val view = composeView ?: return
-        owner?.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
-        owner?.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
-        owner?.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+        checkMainThread()
+        val view = root ?: return
+        owner?.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY) // ON_DESTROY also drives PAUSE/STOP
         runCatching { windowManager?.removeViewImmediate(view) }
-        composeView = null
+        root = null
         owner = null
         windowManager = null
+        showingFor = null
+    }
+
+    private fun checkMainThread() =
+        check(Looper.myLooper() == Looper.getMainLooper()) { "OverlayController must be used on the main thread" }
+}
+
+/** Overlay windows have no OnBackPressedDispatcher — handle the key directly so back always escapes. */
+@SuppressLint("ViewConstructor")
+internal class BackDismissFrameLayout(context: Context, private val onBack: () -> Unit) : FrameLayout(context) {
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+            if (event.action == KeyEvent.ACTION_UP) onBack()
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 }

@@ -2,221 +2,255 @@ package com.example.impulseguard.viewmodel
 
 import android.app.Application
 import android.content.Context
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.impulseguard.ImpulseGuardApplication
-import com.example.impulseguard.model.MockAppSession
-import com.example.impulseguard.model.OverlaySession
+import com.example.impulseguard.data.settings.UserSettings
+import com.example.impulseguard.domain.AmountInput
+import com.example.impulseguard.domain.parseAmountInput
+import com.example.impulseguard.model.AppCategory
+import com.example.impulseguard.model.DayCount
+import com.example.impulseguard.model.OverlayDecision
 import com.example.impulseguard.model.PermissionItem
 import com.example.impulseguard.model.PurchaseLogEntry
-import com.example.impulseguard.model.PurchaseSource
 import com.example.impulseguard.model.PurchaseTag
 import com.example.impulseguard.model.Stage
 import com.example.impulseguard.model.Tab
 import com.example.impulseguard.model.WatchedApp
+import com.example.impulseguard.model.formatRupees
 import com.example.impulseguard.model.trailingStreak
 import com.example.impulseguard.permissions.PermissionsHelper
 import com.example.impulseguard.service.AppMonitorService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 
+data class LogSheetState(
+    val appId: String?,
+    val amountText: String = "",
+    val tag: PurchaseTag = PurchaseTag.IMPULSE,
+    val error: String? = null,
+    val submitting: Boolean = false,
+)
+
+/**
+ * UI state is derived only from repository flows — there are no optimistic local
+ * copies that a stale emission could overwrite. Writes go to the repository and
+ * come back through the same flows.
+ */
 class ImpulseViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = (application as ImpulseGuardApplication).repository
 
     var stage by mutableStateOf(Stage.LOADING)
+        private set
     var onboardStep by mutableIntStateOf(0)
+        private set
     var tab by mutableStateOf(Tab.HOME)
 
+    var settings by mutableStateOf(UserSettings())
+        private set
     var watchedApps by mutableStateOf<List<WatchedApp>>(emptyList())
+        private set
+    var installedPackages by mutableStateOf<Set<String>>(emptySet())
+        private set
     var opensToday by mutableStateOf<Map<String, Int>>(emptyMap())
+        private set
     var purchaseLog by mutableStateOf<List<PurchaseLogEntry>>(emptyList())
+        private set
     var last10 by mutableStateOf<List<Boolean?>>(List(10) { null })
-    var totalOpensMonth by mutableIntStateOf(0)
-    var totalSpentMonth by mutableIntStateOf(0)
-    private var avgImpulseAmount by mutableIntStateOf(450)
+        private set
+    var opensThisMonth by mutableIntStateOf(0)
+        private set
+    var spentThisMonth by mutableIntStateOf(0)
+        private set
+    var savedThisMonth by mutableIntStateOf(0)
+        private set
+    var last7Days by mutableStateOf<List<DayCount>>(emptyList())
+        private set
+    var permissions by mutableStateOf(buildPermissionItems(application, emptyMap()))
+        private set
 
-    var escalationThreshold by mutableIntStateOf(3)
-    var foodLimit by mutableIntStateOf(2000)
-    var shopLimit by mutableIntStateOf(3000)
-    var smarterTracking by mutableStateOf(false)
-    var pauseAll by mutableStateOf(false)
-
-    var permissions by mutableStateOf(buildPermissionItems(application, whyOpenById = emptyMap()))
     var reinforceMsg by mutableStateOf<String?>(null)
+        private set
+    var preview by mutableStateOf<OverlayDecision?>(null)
+        private set
+    var logSheet by mutableStateOf<LogSheetState?>(null)
+        private set
 
-    var overlay by mutableStateOf<OverlaySession?>(null)
-    var mockApp by mutableStateOf<MockAppSession?>(null)
-    var logSheetOpen by mutableStateOf(false)
-    var logAmount by mutableStateOf("0")
-    var logTag by mutableStateOf(PurchaseTag.IMPULSE)
+    // Ticks once a minute so "paused for today" lifts at midnight without a write.
+    private var now by mutableLongStateOf(System.currentTimeMillis())
 
     val streakCurrentRun: Int get() = trailingStreak(last10)
-    val estSaved: Int get() = last10.count { it == true } * avgImpulseAmount
+    val isPaused: Boolean get() = settings.isPaused(now)
 
     init {
-        viewModelScope.launch { repo.seedDefaultAppsIfEmpty() }
-        viewModelScope.launch { repo.watchedApps.collect { watchedApps = it } }
-        viewModelScope.launch { repo.opensTodayByApp().collect { opensToday = it } }
+        launchSafely { repo.seedDefaultAppsOnce() }
+        collect(repo.watchedApps) {
+            watchedApps = it
+            refreshInstalled()
+        }
+        collect(repo.opensTodayByApp()) { opensToday = it }
+        collect(repo.recentPurchases) { purchaseLog = it }
+        collect(repo.streakOutcomes) { last10 = it }
+        collect(repo.opensThisMonth()) { opensThisMonth = it }
+        collect(repo.spentThisMonth()) { spentThisMonth = it }
+        collect(repo.savedThisMonth()) { savedThisMonth = it }
+        collect(repo.opensLast7Days()) { last7Days = it }
+        collect(repo.settings) {
+            settings = it
+            if (stage == Stage.LOADING) stage = if (it.onboardingComplete) Stage.APP else Stage.ONBOARDING
+        }
         viewModelScope.launch {
-            repo.recentPurchases.collect {
-                purchaseLog = it
-                avgImpulseAmount = repo.averageImpulseAmount()
+            while (true) {
+                now = System.currentTimeMillis()
+                delay(60_000)
             }
         }
-        viewModelScope.launch { repo.streakOutcomes.collect { last10 = it } }
-        viewModelScope.launch { repo.totalOpensThisMonth().collect { totalOpensMonth = it } }
-        viewModelScope.launch { repo.totalSpentThisMonth().collect { totalSpentMonth = it } }
-        viewModelScope.launch {
-            repo.settings.collect { s ->
-                escalationThreshold = s.escalationThreshold
-                foodLimit = s.foodLimit
-                shopLimit = s.shopLimit
-                smarterTracking = s.smarterTracking
-                pauseAll = s.pauseAll
-                if (stage == Stage.LOADING) stage = if (s.onboardingComplete) Stage.APP else Stage.ONBOARDING
-            }
-        }
-        refreshPermissions()
     }
 
+    // ---- Permissions & onboarding ----------------------------------------------------------
+
+    /** Grants happen in system Settings; called whenever the app returns to the foreground. */
     fun refreshPermissions() {
-        val whyOpenById = permissions.associate { it.id to it.whyOpen }
-        permissions = buildPermissionItems(getApplication(), whyOpenById)
+        val whyOpen = permissions.associate { it.id to it.whyOpen }
+        permissions = buildPermissionItems(getApplication(), whyOpen)
+        refreshInstalled()
         if (stage == Stage.APP && PermissionsHelper.hasUsageAccess(getApplication())) {
-            AppMonitorService.start(getApplication())
+            // Can throw if the system refuses a foreground-service start; monitoring
+            // simply retries on the next resume.
+            runCatching { AppMonitorService.start(getApplication()) }
+                .onFailure { Log.w(TAG, "monitoring service not started", it) }
         }
     }
 
     fun advanceOnboarding() {
-        onboardStep += 1
+        if (onboardStep < ONBOARDING_LAST_STEP) onboardStep += 1
     }
 
     fun completeOnboarding() {
-        viewModelScope.launch { repo.setOnboardingComplete(true) }
         stage = Stage.APP
+        launchSafely { repo.setOnboardingComplete(true) }
         refreshPermissions()
     }
 
     fun onboardSkip() {
-        if (onboardStep < 2) onboardStep += 1 else completeOnboarding()
+        if (onboardStep < ONBOARDING_LAST_STEP) onboardStep += 1 else completeOnboarding()
     }
 
     fun togglePermissionWhy(id: String) {
         permissions = permissions.map { if (it.id == id) it.copy(whyOpen = !it.whyOpen) else it }
     }
 
-    /** Same code path the real background service uses — this is a genuine trigger,
-     * not a fake counter, which is why it persists and interacts correctly with real data. */
-    fun simulateOpen(appId: String) {
-        viewModelScope.launch {
-            if (pauseAll) {
-                reinforceMsg = "Monitoring is paused — opened with no pause."
-                return@launch
-            }
-            reinforceMsg = null
-            val decision = repo.onForegroundAppChanged(appId) ?: return@launch
-            overlay = OverlaySession(
-                appId = decision.appId,
-                sessionId = decision.sessionId,
-                opensThisMonth = decision.opensThisMonth,
-                spentThisMonth = decision.spentThisMonth,
-                lastPurchase = decision.lastPurchase,
-                countdown = 3,
-            )
-        }
+    // ---- Pause-screen preview --------------------------------------------------------------
+
+    /** Shows the real pause screen for [appId] with today's real numbers — and writes nothing. */
+    fun previewPause(appId: String) = launchSafely {
+        reinforceMsg = null
+        preview = repo.previewOverlay(appId)
     }
 
-    fun tickOverlayCountdown() {
-        val current = overlay ?: return
-        if (current.countdown > 0) overlay = current.copy(countdown = current.countdown - 1)
+    fun dismissPreview() {
+        val app = preview?.appName
+        preview = null
+        if (app != null) reinforceMsg = "That's the pause you'll see when you open $app past your limits."
     }
 
-    fun overlayContinue(intendedTag: String) {
-        val ov = overlay ?: return
-        mockApp = MockAppSession(ov.appId, ov.sessionId, intendedTag)
-        overlay = null
+    // ---- Manual purchase logging -----------------------------------------------------------
+
+    fun openLogSheet(appId: String? = null) {
+        val default = appId ?: watchedApps.firstOrNull { it.enabled }?.id ?: watchedApps.firstOrNull()?.id
+        logSheet = LogSheetState(appId = default)
     }
 
-    fun mockSimulatePayment() {
-        val ma = mockApp ?: return
-        logTag = if (ma.intendedTag == "planned") PurchaseTag.PLANNED else PurchaseTag.IMPULSE
-        logAmount = "350"
-        logSheetOpen = true
+    fun closeLogSheet() {
+        if (logSheet?.submitting != true) logSheet = null
     }
 
-    fun mockCloseNoBuy() {
-        viewModelScope.launch {
-            repo.closeAnyOpenSession()
-            mockApp = null
-            logSheetOpen = false
-            tab = Tab.HOME
-            reinforceMsg = "Nice — you left without buying."
-        }
+    fun updateLogSheet(transform: (LogSheetState) -> LogSheetState) {
+        logSheet = logSheet?.let { transform(it).copy(error = null) }
     }
 
     fun submitLog() {
-        val ma = mockApp ?: return
-        val amount = logAmount.toIntOrNull() ?: 0
-        viewModelScope.launch {
-            repo.logPurchase(ma.appId, ma.sessionId, amount, logTag, PurchaseSource.MANUAL)
-            mockApp = null
-            logSheetOpen = false
+        val sheet = logSheet ?: return
+        if (sheet.submitting) return // a second tap while the first write is in flight
+        val appId = sheet.appId ?: return run { logSheet = sheet.copy(error = "Pick which app it was for.") }
+        val amount = when (val input = parseAmountInput(sheet.amountText)) {
+            is AmountInput.Valid -> input.rupees
+            AmountInput.Empty -> return run { logSheet = sheet.copy(error = "Enter an amount.") }
+            AmountInput.TooLarge -> return run { logSheet = sheet.copy(error = "That's more than ₹10,00,000 — check the amount.") }
+            AmountInput.Invalid -> return run { logSheet = sheet.copy(error = "Enter a whole number of rupees.") }
+        }
+        logSheet = sheet.copy(submitting = true)
+        launchSafely(onError = { logSheet = sheet.copy(submitting = false, error = "Couldn't save — try again.") }) {
+            repo.logManualPurchase(appId, amount, sheet.tag)
+            logSheet = null
             tab = Tab.HOME
-            reinforceMsg = if (logTag == PurchaseTag.PLANNED) {
-                "Logged as planned — that still counts as a win."
+            reinforceMsg = if (sheet.tag == PurchaseTag.PLANNED) {
+                "Logged ₹${formatRupees(amount)} as planned — that still counts as a win."
             } else {
-                "Logged as impulse."
+                "Logged ₹${formatRupees(amount)}. Noticing is the whole point."
             }
         }
     }
 
-    fun skipLog() {
-        mockApp = null
-        logSheetOpen = false
-        tab = Tab.HOME
+    // ---- Watched apps ----------------------------------------------------------------------
+
+    fun toggleAppEnabled(appId: String) = launchSafely { repo.toggleAppEnabled(appId) }
+
+    fun addWatchedApp(packageName: String, name: String, category: AppCategory) = launchSafely {
+        if (!repo.addWatchedApp(packageName, name, category)) reinforceMsg = "$name is already being watched."
     }
 
-    fun toggleAppEnabled(appId: String) {
+    fun removeWatchedApp(appId: String) = launchSafely { repo.removeWatchedApp(appId) }
+
+    fun setWeeklyLimit(appId: String, value: Int) = launchSafely { repo.setWeeklyLimit(appId, value) }
+
+    // ---- Settings (sliders commit on release, not per pixel) -------------------------------
+
+    fun setEscalationThreshold(value: Int) = launchSafely { repo.setEscalationThreshold(value) }
+    fun setFoodLimit(value: Int) = launchSafely { repo.setFoodLimit(value) }
+    fun setShopLimit(value: Int) = launchSafely { repo.setShopLimit(value) }
+    fun setSmarterTracking(enabled: Boolean) = launchSafely { repo.setSmarterTracking(enabled) }
+
+    fun togglePause() = launchSafely {
+        if (isPaused) repo.resumeMonitoring() else repo.pauseForToday()
+        now = System.currentTimeMillis()
+    }
+
+    // ---- Internals -------------------------------------------------------------------------
+
+    private fun refreshInstalled() {
+        val pm = getApplication<Application>().packageManager
+        installedPackages = watchedApps.map { it.id }.filter { pm.getLaunchIntentForPackage(it) != null }.toSet()
+    }
+
+    private fun <T> collect(flow: Flow<T>, onEach: (T) -> Unit) = launchSafely { flow.collect { onEach(it) } }
+
+    /** No write from the UI may crash the app; failures surface as a message instead. */
+    private fun launchSafely(onError: () -> Unit = {}, block: suspend () -> Unit): Job =
         viewModelScope.launch {
-            val enabled = watchedApps.find { it.id == appId }?.enabled ?: return@launch
-            repo.setAppEnabled(appId, !enabled)
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "operation failed", e)
+                reinforceMsg = "Something went wrong — please try again."
+                onError()
+            }
         }
-    }
 
-    fun addWatchedApp(packageName: String, name: String) {
-        viewModelScope.launch {
-            repo.addWatchedApp(packageName, name, category = "Other", initial = name.take(1).uppercase())
-        }
-    }
-
-    fun updateEscalationThreshold(value: Int) {
-        escalationThreshold = value
-        viewModelScope.launch { repo.setEscalationThreshold(value) }
-    }
-
-    fun updateFoodLimit(value: Int) {
-        foodLimit = value
-        viewModelScope.launch { repo.setFoodLimit(value) }
-    }
-
-    fun updateShopLimit(value: Int) {
-        shopLimit = value
-        viewModelScope.launch { repo.setShopLimit(value) }
-    }
-
-    fun toggleSmarterTracking() {
-        val newValue = !smarterTracking
-        smarterTracking = newValue
-        viewModelScope.launch { repo.setSmarterTracking(newValue) }
-    }
-
-    fun togglePauseAll() {
-        val newValue = !pauseAll
-        pauseAll = newValue
-        viewModelScope.launch { repo.setPauseAll(newValue) }
+    private companion object {
+        const val TAG = "ImpulseViewModel"
+        const val ONBOARDING_LAST_STEP = 2
     }
 }
 

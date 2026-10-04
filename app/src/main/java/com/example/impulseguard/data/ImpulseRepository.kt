@@ -1,193 +1,408 @@
 package com.example.impulseguard.data
 
+import androidx.room.withTransaction
 import com.example.impulseguard.data.local.AppDatabase
 import com.example.impulseguard.data.local.PurchaseLogEntity
 import com.example.impulseguard.data.local.SessionEntity
 import com.example.impulseguard.data.local.WatchedAppEntity
 import com.example.impulseguard.data.settings.SettingsDataStore
 import com.example.impulseguard.data.settings.UserSettings
+import com.example.impulseguard.domain.Clock
+import com.example.impulseguard.domain.PaymentParser
+import com.example.impulseguard.domain.SystemClock
+import com.example.impulseguard.domain.TimeWindows
+import com.example.impulseguard.domain.timeOfDayPattern
+import com.example.impulseguard.model.AppCategory
 import com.example.impulseguard.model.ColorRole
+import com.example.impulseguard.model.DayCount
 import com.example.impulseguard.model.DefaultWatchedApps
 import com.example.impulseguard.model.LastPurchase
+import com.example.impulseguard.model.OverlayDecision
 import com.example.impulseguard.model.PurchaseLogEntry
 import com.example.impulseguard.model.PurchaseSource
 import com.example.impulseguard.model.PurchaseTag
 import com.example.impulseguard.model.WatchedApp
-import java.util.Calendar
+import com.example.impulseguard.model.formatRupees
+import kotlin.math.roundToInt
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 
-data class OverlayDecision(
-    val appId: String,
-    val appName: String,
-    val initial: String,
-    val colorRole: ColorRole,
-    val sessionId: Long,
-    val opensThisMonth: Int,
-    val spentThisMonth: Int,
-    val lastPurchase: LastPurchase?,
-)
+/** What happened when the foreground app changed. */
+sealed interface ForegroundResult {
+    /** Monitoring is paused for today; any open session was still closed. */
+    data object Paused : ForegroundResult
 
-/** Everything that reads or mutates app state — the single source of truth for
- * both the UI layer and the background monitoring service. */
+    /** The new foreground app isn't a watched, enabled app. */
+    data object NotWatched : ForegroundResult
+
+    /** Still in the same session (e.g. a repeat detection of the same app). */
+    data class SameSession(val sessionId: Long) : ForegroundResult
+
+    /** Came back to an app within the grace period — treated as the same visit, never re-paused. */
+    data class Resumed(val sessionId: Long) : ForegroundResult
+
+    /** A new session, below every threshold. */
+    data class Tracked(val sessionId: Long) : ForegroundResult
+
+    /** A new session that crossed a threshold — show the pause screen. */
+    data class ShowOverlay(val decision: OverlayDecision) : ForegroundResult
+}
+
+/** Hook for side effects that live outside the data layer (e.g. scheduling the regret check-in). */
+fun interface PurchaseListener {
+    fun onImpulseLogged(purchaseId: Long, timestamp: Long)
+}
+
+/**
+ * The single source of truth for both the UI and the background services. Every
+ * read-modify-write runs inside a Room transaction, so concurrent callers (the
+ * monitoring service, the notification listener, the UI) can't interleave.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
 class ImpulseRepository(
     private val db: AppDatabase,
     private val settingsStore: SettingsDataStore,
+    private val clock: Clock = SystemClock,
+    private val windows: TimeWindows = TimeWindows(),
+    private val purchaseListener: PurchaseListener = PurchaseListener { _, _ -> },
 ) {
+    private val apps = db.watchedAppDao()
+    private val sessions = db.sessionDao()
+    private val purchases = db.purchaseLogDao()
+
+    // ---- Observed state ------------------------------------------------------------------
+
     val settings: Flow<UserSettings> = settingsStore.settings
 
-    val watchedApps: Flow<List<WatchedApp>> =
-        db.watchedAppDao().observeAll().map { list -> list.map { it.toDomain() } }
+    val watchedApps: Flow<List<WatchedApp>> = apps.observeAll().map { list -> list.map { it.toDomain() } }
 
     val recentPurchases: Flow<List<PurchaseLogEntry>> =
-        combine(db.purchaseLogDao().observeRecent(20), watchedApps) { log, apps ->
-            val byId = apps.associateBy { it.id }
-            log.map { it.toDomain(byId[it.appId]?.name ?: it.appId, byId[it.appId]?.initial ?: "?") }
+        combine(purchases.observeRecent(RECENT_PURCHASES), watchedApps) { log, appList ->
+            val byId = appList.associateBy { it.id }
+            log.map { it.toDomain(byId[it.appId]) }
         }
 
-    /** true/false = a real outcome, null = padding (no data yet). Oldest first, most recent last. */
+    /** Last 10 closed sessions, oldest first; true = no purchase followed. Padded with null. */
     val streakOutcomes: Flow<List<Boolean?>> =
-        db.sessionDao().observeRecentOutcomes(10).map { outcomes ->
+        sessions.observeRecentOutcomes(STREAK_LENGTH).map { outcomes ->
             val real = outcomes.sortedBy { it.startTime }.map { it.won }
-            val padding = List((10 - real.size).coerceAtLeast(0)) { null }
-            padding + real
+            List(STREAK_LENGTH - real.size) { null } + real
         }
 
-    fun totalOpensThisMonth(): Flow<Int> = db.sessionDao().observeCountSince(monthStartMillis())
-    fun totalSpentThisMonth(): Flow<Int> = db.purchaseLogDao().observeSpentSince(monthStartMillis())
+    fun opensThisMonth(): Flow<Int> = perMonth { since -> sessions.observeCountSince(since) }
 
-    fun opensTodayByApp(): Flow<Map<String, Int>> =
-        db.sessionDao().observeOpensTodayByApp(dayStartMillis()).map { rows ->
-            rows.associate { it.appId to it.cnt }
-        }
+    fun spentThisMonth(): Flow<Int> = perMonth { since -> purchases.observeSpentSince(since) }
 
-    suspend fun averageImpulseAmount(): Int =
-        db.purchaseLogDao().averageImpulseAmount()?.toInt() ?: DEFAULT_AVG_IMPULSE
-
-    suspend fun seedDefaultAppsIfEmpty() {
-        if (db.watchedAppDao().count() == 0) {
-            DefaultWatchedApps.CATALOG.forEach { db.watchedAppDao().upsert(it.toEntity()) }
+    /** Spec: money "saved" = no-purchase sessions × your average impulse buy. */
+    fun savedThisMonth(): Flow<Int> = perMonth { since ->
+        combine(sessions.observeWonCountSince(since), purchases.observeAverageImpulseAmount()) { won, avg ->
+            won * (avg?.roundToInt() ?: DEFAULT_AVG_IMPULSE)
         }
     }
 
-    suspend fun addWatchedApp(packageName: String, name: String, category: String, initial: String) {
-        db.watchedAppDao().upsert(
-            WatchedAppEntity(
-                packageName = packageName,
-                name = name,
-                category = category,
-                initial = initial,
-                colorRole = ColorRole.ACCENT2.name,
-                weeklyLimit = 2000,
-                enabled = true,
-            ),
+    fun opensTodayByApp(): Flow<Map<String, Int>> = perDay { since ->
+        sessions.observeOpensSinceByApp(since).map { rows -> rows.associate { it.appId to it.cnt } }
+    }
+
+    /** Opens per day for the last 7 days, oldest first, including empty days. */
+    fun opensLast7Days(): Flow<List<DayCount>> = perDay { todayStart ->
+        val since = windows.startOfDayDaysAgo(todayStart, 6)
+        sessions.observeStartTimesSince(since).map { times ->
+            val counts = times.groupingBy { windows.startOfDay(it) }.eachCount()
+            (6L downTo 0L).map { daysAgo ->
+                val day = windows.startOfDayDaysAgo(todayStart, daysAgo)
+                DayCount(day, counts[day] ?: 0)
+            }
+        }
+    }
+
+    // ---- Watched apps -------------------------------------------------------------------
+
+    /** Seeds the default catalogue once per install — removing every app must not bring them back. */
+    suspend fun seedDefaultAppsOnce() {
+        if (settingsStore.current().defaultsSeeded) return
+        db.withTransaction {
+            DefaultWatchedApps.CATALOG.forEach { apps.insertIfAbsent(it.toEntity()) }
+        }
+        settingsStore.markDefaultsSeeded()
+    }
+
+    /** Returns false if [packageName] is already watched (its limit and history are kept). */
+    suspend fun addWatchedApp(packageName: String, name: String, category: AppCategory): Boolean {
+        require(packageName.isNotBlank()) { "packageName is blank" }
+        val label = name.trim().ifEmpty { packageName }
+        val entity = WatchedAppEntity(
+            packageName = packageName,
+            name = label,
+            category = category,
+            initial = label.first().uppercase(),
+            colorRole = if (category == AppCategory.FOOD_DELIVERY) ColorRole.ACCENT else ColorRole.ACCENT2,
+            weeklyLimit = DEFAULT_APP_LIMIT,
+            enabled = true,
         )
+        return apps.insertIfAbsent(entity) != -1L
     }
 
-    suspend fun setAppEnabled(appId: String, enabled: Boolean) = db.watchedAppDao().setEnabled(appId, enabled)
-    suspend fun setWeeklyLimit(appId: String, value: Int) = db.watchedAppDao().setWeeklyLimit(appId, value)
+    /** Deletes the app and, via foreign-key cascades, its sessions and purchases. */
+    suspend fun removeWatchedApp(packageName: String) {
+        apps.delete(packageName)
+    }
+
+    suspend fun toggleAppEnabled(packageName: String) {
+        apps.toggleEnabled(packageName)
+    }
+
+    suspend fun setWeeklyLimit(packageName: String, value: Int) {
+        apps.setWeeklyLimit(packageName, value.coerceIn(UserSettings.LIMIT_RANGE))
+    }
+
+    suspend fun getWatchedApp(appId: String): WatchedApp? = apps.getByPackage(appId)?.toDomain()
+
+    // ---- Settings -----------------------------------------------------------------------
 
     suspend fun setEscalationThreshold(value: Int) = settingsStore.setEscalationThreshold(value)
     suspend fun setFoodLimit(value: Int) = settingsStore.setFoodLimit(value)
     suspend fun setShopLimit(value: Int) = settingsStore.setShopLimit(value)
     suspend fun setSmarterTracking(value: Boolean) = settingsStore.setSmarterTracking(value)
-    suspend fun setPauseAll(value: Boolean) = settingsStore.setPauseAll(value)
     suspend fun setOnboardingComplete(value: Boolean) = settingsStore.setOnboardingComplete(value)
 
+    /** "Pause all monitoring today" — expires on its own at the next local midnight. */
+    suspend fun pauseForToday() = settingsStore.setPausedUntil(windows.startOfNextDay(clock.now()))
+    suspend fun resumeMonitoring() = settingsStore.setPausedUntil(0)
+
+    // ---- Sessions -----------------------------------------------------------------------
+
     /**
-     * Called every time the detected foreground app changes (by the real monitoring
-     * service, or by the in-app "Simulate" hook — same code path either way).
-     * Closes whatever session was open, opens a new one if [packageName] is a
-     * watched + enabled app, and returns an [OverlayDecision] when the resulting
-     * open-count for that app crosses the user's escalation threshold.
+     * Called every time the detected foreground app changes. Closes whatever session
+     * was open, then opens (or resumes) one if [packageName] is watched and enabled,
+     * and decides whether this open crosses a threshold.
      */
-    suspend fun onForegroundAppChanged(packageName: String?): OverlayDecision? {
-        val now = System.currentTimeMillis()
-        val settings = settingsStore.settings.first()
+    suspend fun onForegroundAppChanged(packageName: String?): ForegroundResult {
+        val settings = settingsStore.current()
+        return db.withTransaction {
+            val now = clock.now()
+            val open = sessions.getAnyOpenSession()
+            if (open != null) {
+                if (open.appId == packageName) return@withTransaction ForegroundResult.SameSession(open.id)
+                sessions.closeSession(open.id, now)
+            }
+            if (packageName == null) return@withTransaction ForegroundResult.NotWatched
+            if (settings.isPaused(now)) return@withTransaction ForegroundResult.Paused
 
-        val openSession = db.sessionDao().getAnyOpenSession()
-        if (openSession != null && openSession.appId != packageName) {
-            db.sessionDao().closeSession(openSession.id, now)
+            val app = apps.getByPackage(packageName)
+            if (app == null || !app.enabled) return@withTransaction ForegroundResult.NotWatched
+
+            // Coming straight back (e.g. Zomato → UPI app → Zomato after paying) is the
+            // same visit: resume it rather than counting a new open and re-pausing.
+            val last = sessions.getLastClosedSessionForApp(packageName)
+            val lastEnd = last?.endTime
+            if (last != null && lastEnd != null && now - lastEnd <= RESUME_GRACE_MS) {
+                sessions.reopenSession(last.id)
+                return@withTransaction ForegroundResult.Resumed(last.id)
+            }
+
+            val sessionId = sessions.insert(SessionEntity(appId = packageName, startTime = now))
+            val opensToday = sessions.countSince(packageName, windows.startOfDay(now))
+            val warning = limitWarning(app, settings, now)
+            if (opensToday < settings.escalationThreshold && warning == null) {
+                return@withTransaction ForegroundResult.Tracked(sessionId)
+            }
+            sessions.markOverlayShown(sessionId)
+            ForegroundResult.ShowOverlay(buildDecision(app, sessionId, opensToday, warning, now))
         }
-        if (settings.pauseAll || packageName == null) return null
-        if (openSession != null && openSession.appId == packageName) return null // already tracking this app
+    }
 
-        val app = db.watchedAppDao().getByPackage(packageName) ?: return null
-        if (!app.enabled) return null
+    /** The pause screen for [appId] as it would look right now, with no writes. */
+    suspend fun previewOverlay(appId: String): OverlayDecision? {
+        val settings = settingsStore.current()
+        return db.withTransaction {
+            val now = clock.now()
+            val app = apps.getByPackage(appId) ?: return@withTransaction null
+            val opensToday = sessions.countSince(appId, windows.startOfDay(now))
+            buildDecision(app, null, opensToday, limitWarning(app, settings, now), now)
+        }
+    }
 
-        val sessionId = db.sessionDao().insert(SessionEntity(appId = packageName, startTime = now))
-        val opensToday = db.sessionDao().countSince(packageName, dayStartMillis())
-        if (opensToday < settings.escalationThreshold) return null
+    /** Screen off / permission lost: the user is no longer in the app. */
+    suspend fun closeOpenSessions() {
+        db.withTransaction {
+            val now = clock.now()
+            sessions.getOpenSessions().forEach { sessions.closeSession(it.id, now) }
+        }
+    }
 
-        val opensThisMonth = db.sessionDao().countSince(packageName, monthStartMillis())
-        val spentThisMonth = db.purchaseLogDao().sumSinceForApp(packageName, monthStartMillis())
-        val lastPurchase = db.purchaseLogDao().getLastForApp(packageName)?.let {
-            LastPurchase(
-                amount = it.amount,
-                daysAgo = ((now - it.timestamp) / (24 * 60 * 60 * 1000L)).toInt(),
-                tag = PurchaseTag.valueOf(it.tag),
+    /**
+     * Sessions still open when monitoring (re)starts were orphaned by a process death
+     * or reboot — we don't know when they really ended. Closing them "now" would make
+     * them look like they just finished and wrongly attract the next payment
+     * notification, so they're closed at their own start time instead.
+     */
+    suspend fun recoverOrphanedSessions(): Int = db.withTransaction {
+        val orphans = sessions.getOpenSessions()
+        orphans.forEach { sessions.closeSession(it.id, it.startTime) }
+        orphans.size
+    }
+
+    // ---- Purchases ----------------------------------------------------------------------
+
+    /**
+     * Manual "log a purchase". Linked to the app's current session, or its last one
+     * if that ended within [MANUAL_ATTRIBUTION_MS] — the spec's "no purchase within
+     * 10 minutes" window that decides whether a session counts as a win.
+     */
+    suspend fun logManualPurchase(appId: String, amount: Int, tag: PurchaseTag): Long {
+        require(amount in 1..PaymentParser.MAX_AMOUNT) { "amount out of range: $amount" }
+        val (id, timestamp) = db.withTransaction {
+            val now = clock.now()
+            requireNotNull(apps.getByPackage(appId)) { "unknown app: $appId" }
+            val open = sessions.getAnyOpenSession()?.takeIf { it.appId == appId }
+            val session = open ?: sessions.getLastClosedSessionForApp(appId)
+                ?.takeIf { s -> s.endTime != null && now - s.endTime <= MANUAL_ATTRIBUTION_MS }
+            val entry = PurchaseLogEntity(
+                appId = appId,
+                sessionId = session?.id,
+                amount = amount,
+                tag = tag,
+                timestamp = now,
+                source = PurchaseSource.MANUAL,
             )
+            purchases.insert(entry) to now
         }
-        db.sessionDao().markOverlayShown(sessionId)
+        // After commit, so whatever the listener schedules can always see the row.
+        if (tag == PurchaseTag.IMPULSE) purchaseListener.onImpulseLogged(id, timestamp)
+        return id
+    }
+
+    /** The session a just-arrived payment notification belongs to: the open one, else one that just ended. */
+    suspend fun findSessionForPayment(): SessionEntity? = db.withTransaction {
+        sessions.getAnyOpenSession() ?: sessions.getMostRecentlyClosedSession()
+            ?.takeIf { s -> s.endTime != null && clock.now() - s.endTime <= PAYMENT_WINDOW_MS }
+    }
+
+    /** True if this session already has a purchase of this amount — the same payment, reported twice. */
+    suspend fun hasRecentSimilarPurchase(sessionId: Long, amount: Int): Boolean =
+        purchases.existsSimilar(sessionId, amount, clock.now() - MANUAL_ATTRIBUTION_MS)
+
+    /**
+     * From the "planned or impulse?" notification. Idempotent on [dedupeKey], so a
+     * double tap or a redelivered broadcast logs once. Returns the new id, or null if
+     * it was a duplicate or the app/amount is no longer valid.
+     */
+    suspend fun logNotificationPurchase(
+        sessionId: Long,
+        appId: String,
+        amount: Int,
+        planned: Boolean,
+        dedupeKey: String,
+    ): Long? {
+        if (amount !in 1..PaymentParser.MAX_AMOUNT) return null
+        val tag = if (planned) PurchaseTag.PLANNED else PurchaseTag.IMPULSE
+        val result = db.withTransaction {
+            apps.getByPackage(appId) ?: return@withTransaction null
+            val now = clock.now()
+            // The session may have been deleted with its app since the prompt was shown.
+            val linked = sessions.getById(sessionId)?.id
+            val id = purchases.insert(
+                PurchaseLogEntity(
+                    appId = appId,
+                    sessionId = linked,
+                    amount = amount,
+                    tag = tag,
+                    timestamp = now,
+                    source = PurchaseSource.NOTIFICATION,
+                    dedupeKey = dedupeKey,
+                ),
+            )
+            if (id == -1L) null else id to now
+        } ?: return null
+        if (tag == PurchaseTag.IMPULSE) purchaseListener.onImpulseLogged(result.first, result.second)
+        return result.first
+    }
+
+    suspend fun getPurchase(id: Long): PurchaseLogEntry? {
+        val entity = purchases.getById(id) ?: return null
+        return entity.toDomain(apps.getByPackage(entity.appId)?.toDomain())
+    }
+
+    suspend fun retagPurchase(id: Long, tag: PurchaseTag): Boolean = purchases.updateTag(id, tag) > 0
+
+    // ---- Internals ----------------------------------------------------------------------
+
+    private suspend fun buildDecision(
+        app: WatchedAppEntity,
+        sessionId: Long?,
+        opensToday: Int,
+        warning: String?,
+        now: Long,
+    ): OverlayDecision {
+        val monthStart = windows.startOfMonth(now)
+        val lastImpulse = purchases.getLastImpulseForApp(app.packageName)?.let {
+            LastPurchase(it.amount, windows.calendarDaysBetween(it.timestamp, now), it.tag)
+        }
+        val hours = sessions.startTimesForAppSince(app.packageName, monthStart).map(windows::hourOfDay)
         return OverlayDecision(
-            appId = packageName,
+            appId = app.packageName,
             appName = app.name,
             initial = app.initial,
-            colorRole = ColorRole.valueOf(app.colorRole),
+            colorRole = app.colorRole,
             sessionId = sessionId,
-            opensThisMonth = opensThisMonth,
-            spentThisMonth = spentThisMonth,
-            lastPurchase = lastPurchase,
+            opensToday = opensToday,
+            opensThisMonth = sessions.countSince(app.packageName, monthStart),
+            spentThisMonth = purchases.sumSinceForApp(app.packageName, monthStart),
+            lastImpulse = lastImpulse,
+            pattern = timeOfDayPattern(hours),
+            limitWarning = warning,
         )
     }
 
-    /** Marks the current open session (if any) as ended right now — used when a
-     * watched app is explicitly backgrounded without a new foreground app observed. */
-    suspend fun closeAnyOpenSession() {
-        db.sessionDao().getAnyOpenSession()?.let { db.sessionDao().closeSession(it.id, System.currentTimeMillis()) }
+    /** Spec: escalate once spend crosses a self-set weekly limit — category first, then per-app. */
+    private suspend fun limitWarning(app: WatchedAppEntity, settings: UserSettings, now: Long): String? {
+        val weekStart = windows.startOfWeek(now)
+        settings.categoryLimit(app.category)?.let { limit ->
+            val spent = purchases.sumSinceForCategory(app.category, weekStart)
+            if (spent >= limit) {
+                return "You're past your ₹${formatRupees(limit)} weekly " +
+                    "${app.category.label.lowercase()} limit — ₹${formatRupees(spent)} so far this week."
+            }
+        }
+        val spent = purchases.sumSinceForApp(app.packageName, weekStart)
+        if (spent >= app.weeklyLimit) {
+            return "You're past your ₹${formatRupees(app.weeklyLimit)} weekly limit for ${app.name} — " +
+                "₹${formatRupees(spent)} so far this week."
+        }
+        return null
     }
 
-    suspend fun logPurchase(
-        appId: String,
-        sessionId: Long?,
-        amount: Int,
-        tag: PurchaseTag,
-        source: PurchaseSource,
-    ) {
-        db.purchaseLogDao().insert(
-            PurchaseLogEntity(
-                appId = appId,
-                sessionId = sessionId,
-                amount = amount,
-                tag = tag.name,
-                timestamp = System.currentTimeMillis(),
-                source = source.name,
-            ),
-        )
-    }
+    /** Re-runs [query] whenever the calendar period rolls over, so "today" is never stale. */
+    private fun <T> perPeriod(startOf: (Long) -> Long, nextStart: (Long) -> Long, query: (Long) -> Flow<T>): Flow<T> =
+        flow {
+            while (true) {
+                val now = clock.now()
+                emit(startOf(now))
+                // Capped so a time-zone or clock change is picked up within the hour.
+                delay((nextStart(now) - now).coerceIn(MIN_TICK_MS, MAX_TICK_MS))
+            }
+        }.distinctUntilChanged().flatMapLatest(query)
 
-    /** For the notification-listener payment-confirmation flow: attribute a detected
-     * payment to whichever watched-app session most recently ended, if within [windowMillis]. */
-    suspend fun findSessionForPaymentAttribution(windowMillis: Long = 60_000L): SessionEntity? {
-        val session = db.sessionDao().getMostRecentlyClosedSession() ?: return null
-        val end = session.endTime ?: return null
-        return if (System.currentTimeMillis() - end <= windowMillis) session else null
-    }
-
-    suspend fun getWatchedApp(appId: String): WatchedApp? = db.watchedAppDao().getByPackage(appId)?.toDomain()
+    private fun <T> perDay(query: (Long) -> Flow<T>) = perPeriod(windows::startOfDay, windows::startOfNextDay, query)
+    private fun <T> perMonth(query: (Long) -> Flow<T>) = perPeriod(windows::startOfMonth, windows::startOfNextMonth, query)
 
     companion object {
-        private const val DEFAULT_AVG_IMPULSE = 450
-
-        fun dayStartMillis(): Long = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
-
-        fun monthStartMillis(): Long = Calendar.getInstance().apply {
-            set(Calendar.DAY_OF_MONTH, 1); set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
+        const val STREAK_LENGTH = 10
+        const val RECENT_PURCHASES = 20
+        const val DEFAULT_AVG_IMPULSE = 450
+        const val DEFAULT_APP_LIMIT = 2000
+        const val RESUME_GRACE_MS = 60_000L
+        const val PAYMENT_WINDOW_MS = 60_000L
+        const val MANUAL_ATTRIBUTION_MS = 10 * 60_000L
+        private const val MIN_TICK_MS = 1_000L
+        private const val MAX_TICK_MS = 60 * 60_000L
     }
 }
 
@@ -196,7 +411,7 @@ private fun WatchedAppEntity.toDomain() = WatchedApp(
     name = name,
     category = category,
     initial = initial,
-    colorRole = ColorRole.valueOf(colorRole),
+    colorRole = colorRole,
     weeklyLimit = weeklyLimit,
     enabled = enabled,
 )
@@ -206,17 +421,17 @@ private fun WatchedApp.toEntity() = WatchedAppEntity(
     name = name,
     category = category,
     initial = initial,
-    colorRole = colorRole.name,
+    colorRole = colorRole,
     weeklyLimit = weeklyLimit,
     enabled = enabled,
 )
 
-private fun PurchaseLogEntity.toDomain(appName: String, initial: String) = PurchaseLogEntry(
+private fun PurchaseLogEntity.toDomain(app: WatchedApp?) = PurchaseLogEntry(
     id = id,
     appId = appId,
-    appName = appName,
-    initial = initial,
+    appName = app?.name ?: appId,
+    initial = app?.initial ?: "?",
     amount = amount,
-    tag = PurchaseTag.valueOf(tag),
+    tag = tag,
     timestamp = timestamp,
 )

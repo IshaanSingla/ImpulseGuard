@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
@@ -22,21 +21,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.impulseguard.viewmodel.ImpulseViewModel
-import com.example.impulseguard.model.ColorRole
-import com.example.impulseguard.model.LastPurchase
+import com.example.impulseguard.domain.daysAgoLabel
+import com.example.impulseguard.model.OverlayDecision
+import com.example.impulseguard.model.PurchaseTag
 import com.example.impulseguard.model.formatRupees
-import com.example.impulseguard.model.tagLabel
 import com.example.impulseguard.ui.components.IconBadge
 import com.example.impulseguard.ui.components.PrimaryButton
 import com.example.impulseguard.ui.components.SecondaryButton
+import com.example.impulseguard.ui.theme.Accent100
 import com.example.impulseguard.ui.theme.Accent2_100
-import com.example.impulseguard.ui.theme.Accent2_200
 import com.example.impulseguard.ui.theme.Accent2_800
-import com.example.impulseguard.ui.theme.Accent200
 import com.example.impulseguard.ui.theme.Accent300
 import com.example.impulseguard.ui.theme.Accent800
 import com.example.impulseguard.ui.theme.ColorAccent
@@ -47,45 +45,22 @@ import com.example.impulseguard.ui.theme.Neutral900
 import com.example.impulseguard.ui.theme.Radius
 import kotlinx.coroutines.delay
 
-/** Fed from the in-app [ImpulseViewModel] (the "Simulate" hook). */
-@Composable
-fun InterceptionOverlay(state: ImpulseViewModel) {
-    val overlay = state.overlay ?: return
-    val app = state.watchedApps.find { it.id == overlay.appId } ?: return
+const val PAUSE_SECONDS = 3
 
-    InterceptionOverlayContent(
-        appName = app.name,
-        initial = app.initial,
-        colorRole = app.colorRole,
-        opensThisMonth = overlay.opensThisMonth,
-        spentThisMonth = overlay.spentThisMonth,
-        lastPurchase = overlay.lastPurchase,
-        streakCurrentRun = state.streakCurrentRun,
-        onContinuePlanned = { state.overlayContinue("planned") },
-        onContinueBrowsing = { state.overlayContinue("browsing") },
-    )
-}
-
-/** Stateless content — also hosted directly inside the real system overlay window
- * by [com.example.impulseguard.service.OverlayController], with no [ImpulseViewModel] involved. */
+/**
+ * The pause screen. Stateless apart from its own countdown, so it's hosted both
+ * in-app (preview) and inside the real system overlay window.
+ */
 @Composable
 fun InterceptionOverlayContent(
-    appName: String,
-    initial: String,
-    colorRole: ColorRole,
-    opensThisMonth: Int,
-    spentThisMonth: Int,
-    lastPurchase: LastPurchase?,
+    decision: OverlayDecision,
     streakCurrentRun: Int,
     onContinuePlanned: () -> Unit,
     onContinueBrowsing: () -> Unit,
+    pauseSeconds: Int = PAUSE_SECONDS,
 ) {
-    val (iconBg, iconFg) = when (colorRole) {
-        ColorRole.ACCENT -> Accent200 to Accent800
-        ColorRole.ACCENT2 -> Accent2_200 to Accent2_800
-    }
-    var countdown by remember { mutableIntStateOf(3) }
-
+    val (iconBg, iconFg) = roleColors(decision.colorRole)
+    var countdown by remember { mutableIntStateOf(pauseSeconds) }
     LaunchedEffect(Unit) {
         while (countdown > 0) {
             delay(1000)
@@ -94,77 +69,85 @@ fun InterceptionOverlayContent(
     }
 
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Neutral900.copy(alpha = 0.78f))
-            .padding(24.dp),
+        modifier = Modifier.fillMaxSize().background(Neutral900.copy(alpha = 0.78f)).padding(24.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(Radius.lg))
                 .background(ColorBg)
                 .padding(horizontal = 24.dp, vertical = 26.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 14.dp)) {
-                IconBadge(initial, iconBg, iconFg, size = 36.dp, fontSize = 13.sp)
-                Text("$appName — just a moment", fontFamily = FigtreeFamily, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = ColorText)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                IconBadge(decision.initial, iconBg, iconFg, size = 36.dp, fontSize = 13.sp)
+                Text("${decision.appName} — just a moment", fontFamily = FigtreeFamily, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = ColorText)
             }
 
             Text(
-                "You've opened $appName $opensThisMonth times this month, spent ₹${formatRupees(spentThisMonth)}.",
+                overlayHeadline(decision),
                 fontFamily = FigtreeFamily, fontSize = 14.5.sp, color = ColorText, lineHeight = 21.sp,
-                modifier = Modifier.padding(bottom = 6.dp),
             )
-            lastPurchase?.let { lp ->
-                val daysLabel = if (lp.daysAgo == 1) "1 day ago" else "${lp.daysAgo} days ago"
+
+            decision.lastImpulse?.let { lp ->
+                val tagNote = if (lp.tag == PurchaseTag.REGRET) "you later said you regretted it" else "tagged impulse"
                 Text(
-                    "Last impulse buy here: ₹${formatRupees(lp.amount)}, $daysLabel — tagged \"${tagLabel(lp.tag).lowercase()}\" the next day.",
+                    "Last impulse buy here: ₹${formatRupees(lp.amount)}, ${daysAgoLabel(lp.daysAgo)} — $tagNote.",
                     fontFamily = FigtreeFamily, fontSize = 13.sp, color = ColorText.copy(alpha = 0.7f),
-                    modifier = Modifier.padding(bottom = 12.dp),
                 )
             }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(Radius.md))
-                    .background(Accent2_100)
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                    .padding(bottom = 18.dp),
-            ) {
-                Text(
-                    "$streakCurrentRun of your last 10 opens ended with no purchase — nice run.",
-                    fontFamily = FigtreeFamily, fontSize = 12.5.sp, color = Accent2_800,
-                )
+            decision.limitWarning?.let { warning ->
+                Callout(text = warning, background = Accent100, color = Accent800)
             }
+
+            Callout(
+                text = if (streakCurrentRun > 0) {
+                    "$streakCurrentRun of your last 10 opens ended with no purchase — nice run."
+                } else {
+                    "Leaving without buying starts a new streak."
+                },
+                background = Accent2_100,
+                color = Accent2_800,
+            )
 
             if (countdown > 0) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 16.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).testTag("pause_countdown"),
                 ) {
                     CircularProgressIndicator(modifier = Modifier.size(34.dp), color = ColorAccent, trackColor = Accent300, strokeWidth = 3.dp)
                     Text("Just breathe for ${countdown}s…", fontFamily = FigtreeFamily, fontSize = 13.sp, color = ColorText.copy(alpha = 0.65f))
                 }
             } else {
-                Column {
-                    PrimaryButton(
-                        text = "I'm here to buy something planned",
-                        onClick = onContinuePlanned,
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                    )
-                    SecondaryButton(
-                        text = "Just browsing, let me through",
-                        onClick = onContinueBrowsing,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+                    PrimaryButton(text = "I'm here to buy something planned", onClick = onContinuePlanned, modifier = Modifier.fillMaxWidth())
+                    SecondaryButton(text = "Just browsing, let me through", onClick = onContinueBrowsing, modifier = Modifier.fillMaxWidth())
                 }
             }
         }
     }
+}
+
+/** "You've opened Zomato 14 times this month, spent ₹6,200 — mostly after 10pm." */
+fun overlayHeadline(d: OverlayDecision): String {
+    if (d.opensThisMonth == 0) return "You haven't opened ${d.appName} yet this month."
+    val times = if (d.opensThisMonth == 1) "once" else "${d.opensThisMonth} times"
+    val pattern = d.pattern?.let { " — $it" } ?: ""
+    return "You've opened ${d.appName} $times this month, spent ₹${formatRupees(d.spentThisMonth)}$pattern."
+}
+
+@Composable
+private fun Callout(text: String, background: androidx.compose.ui.graphics.Color, color: androidx.compose.ui.graphics.Color) {
+    Text(
+        text,
+        fontFamily = FigtreeFamily, fontSize = 12.5.sp, color = color,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Radius.md))
+            .background(background)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    )
 }

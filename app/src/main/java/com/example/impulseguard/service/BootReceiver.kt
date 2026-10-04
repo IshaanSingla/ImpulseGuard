@@ -5,12 +5,16 @@ import android.content.Context
 import android.content.Intent
 import com.example.impulseguard.permissions.PermissionsHelper
 
-/** Restarts monitoring after a reboot, provided the user already granted the
- * permissions it needs — never requests anything itself. */
+/** Restarts monitoring after a reboot or an app update (which kills the running service),
+ * provided the user already granted usage access — it never requests anything itself. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        if (intent.action !in HANDLED) return
         if (!PermissionsHelper.hasUsageAccess(context)) return
         AppMonitorService.start(context.applicationContext)
+    }
+
+    private companion object {
+        val HANDLED = setOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED)
     }
 }

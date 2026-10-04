@@ -1,56 +1,89 @@
 package com.example.impulseguard.service
 
-import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.util.Log
 import com.example.impulseguard.ImpulseGuardApplication
-import com.example.impulseguard.model.PurchaseSource
 import com.example.impulseguard.model.PurchaseTag
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
+import com.example.impulseguard.notifications.PaymentPrompt
+import com.example.impulseguard.notifications.RegretPrompt
 import kotlinx.coroutines.launch
 
-/** Handles the "Planned" / "Impulse" tap from the payment-confirmation prompt —
- * a single tap writes straight to the database, no app-open required. */
+/** Handles the one-tap buttons on check-in notifications; writes straight to the database. */
 class PurchaseActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val sessionId = intent.getLongExtra(EXTRA_SESSION_ID, -1L)
-        val appId = intent.getStringExtra(EXTRA_APP_ID) ?: return
-        val amount = intent.getIntExtra(EXTRA_AMOUNT, 0)
-        val planned = intent.getBooleanExtra(EXTRA_PLANNED, false)
-
-        val pendingResult = goAsync()
-        val repository = (context.applicationContext as ImpulseGuardApplication).repository
-        CoroutineScope(Dispatchers.IO).launch {
+        val app = context.applicationContext as ImpulseGuardApplication
+        val pending = goAsync()
+        app.appScope.launch {
             try {
-                repository.logPurchase(
-                    appId = appId,
-                    sessionId = sessionId.takeIf { it >= 0 },
-                    amount = amount,
-                    tag = if (planned) PurchaseTag.PLANNED else PurchaseTag.IMPULSE,
-                    source = PurchaseSource.NOTIFICATION,
-                )
+                handle(app, intent)
+            } catch (e: Exception) {
+                // A bad/stale intent must never crash the process.
+                Log.e(TAG, "action ${intent.action} failed", e)
             } finally {
-                val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                manager.cancel(sessionId.toInt())
-                pendingResult.finish()
+                pending.finish()
             }
         }
     }
 
+    private suspend fun handle(app: ImpulseGuardApplication, intent: Intent) {
+        val notificationId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, 0)
+        when (intent.action) {
+            ACTION_LOG_PAYMENT -> {
+                val appId = intent.getStringExtra(EXTRA_APP_ID) ?: return
+                val dedupeKey = intent.getStringExtra(EXTRA_DEDUPE_KEY) ?: return
+                app.repository.logNotificationPurchase(
+                    sessionId = intent.getLongExtra(EXTRA_SESSION_ID, -1L),
+                    appId = appId,
+                    amount = intent.getIntExtra(EXTRA_AMOUNT, 0),
+                    planned = intent.getBooleanExtra(EXTRA_CHOICE, false),
+                    dedupeKey = dedupeKey,
+                )
+            }
+            ACTION_RETAG -> {
+                val purchaseId = intent.getLongExtra(EXTRA_PURCHASE_ID, -1L)
+                if (purchaseId >= 0 && intent.getBooleanExtra(EXTRA_CHOICE, false)) {
+                    app.repository.retagPurchase(purchaseId, PurchaseTag.REGRET)
+                }
+            }
+            else -> return
+        }
+        app.notifier.cancel(notificationId)
+    }
+
     companion object {
+        private const val TAG = "PurchaseAction"
+        const val ACTION_LOG_PAYMENT = "com.example.impulseguard.action.LOG_PAYMENT"
+        const val ACTION_RETAG = "com.example.impulseguard.action.RETAG"
+        private const val EXTRA_NOTIFICATION_ID = "notification_id"
         private const val EXTRA_SESSION_ID = "session_id"
         private const val EXTRA_APP_ID = "app_id"
         private const val EXTRA_AMOUNT = "amount"
-        private const val EXTRA_PLANNED = "planned"
+        private const val EXTRA_DEDUPE_KEY = "dedupe_key"
+        private const val EXTRA_PURCHASE_ID = "purchase_id"
+        private const val EXTRA_CHOICE = "choice"
 
-        fun actionIntent(context: Context, sessionId: Long, appId: String, amount: Int, planned: Boolean): Intent =
+        fun logPaymentIntent(context: Context, prompt: PaymentPrompt, planned: Boolean): Intent =
             Intent(context, PurchaseActionReceiver::class.java).apply {
-                putExtra(EXTRA_SESSION_ID, sessionId)
-                putExtra(EXTRA_APP_ID, appId)
-                putExtra(EXTRA_AMOUNT, amount)
-                putExtra(EXTRA_PLANNED, planned)
+                action = ACTION_LOG_PAYMENT
+                data = Uri.parse("impulseguard://checkin/pay/${Uri.encode(prompt.dedupeKey)}/$planned")
+                putExtra(EXTRA_NOTIFICATION_ID, prompt.notificationId)
+                putExtra(EXTRA_SESSION_ID, prompt.sessionId)
+                putExtra(EXTRA_APP_ID, prompt.appId)
+                putExtra(EXTRA_AMOUNT, prompt.amount)
+                putExtra(EXTRA_DEDUPE_KEY, prompt.dedupeKey)
+                putExtra(EXTRA_CHOICE, planned)
+            }
+
+        fun retagIntent(context: Context, prompt: RegretPrompt, regret: Boolean): Intent =
+            Intent(context, PurchaseActionReceiver::class.java).apply {
+                action = ACTION_RETAG
+                data = Uri.parse("impulseguard://checkin/regret/${prompt.purchaseId}/$regret")
+                putExtra(EXTRA_NOTIFICATION_ID, prompt.notificationId)
+                putExtra(EXTRA_PURCHASE_ID, prompt.purchaseId)
+                putExtra(EXTRA_CHOICE, regret)
             }
     }
 }

@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -17,9 +18,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.impulseguard.viewmodel.ImpulseViewModel
 import com.example.impulseguard.model.ColorRole
 import com.example.impulseguard.model.PurchaseTag
 import com.example.impulseguard.model.Tab
@@ -29,29 +30,33 @@ import com.example.impulseguard.ui.components.CardKicker
 import com.example.impulseguard.ui.components.IconBadge
 import com.example.impulseguard.ui.components.OrganicCard
 import com.example.impulseguard.ui.components.OrganicTag
+import com.example.impulseguard.ui.components.PrimaryButton
 import com.example.impulseguard.ui.components.TagStyle
 import com.example.impulseguard.ui.icons.ChevronRightIcon
 import com.example.impulseguard.ui.icons.StreakIcon
+import com.example.impulseguard.ui.theme.Accent200
 import com.example.impulseguard.ui.theme.Accent2_200
 import com.example.impulseguard.ui.theme.Accent2_700
 import com.example.impulseguard.ui.theme.Accent2_800
-import com.example.impulseguard.ui.theme.Accent200
+import com.example.impulseguard.ui.theme.Accent700
 import com.example.impulseguard.ui.theme.Accent800
+import com.example.impulseguard.ui.theme.CaprasimoFamily
 import com.example.impulseguard.ui.theme.ColorAccent
-import com.example.impulseguard.ui.theme.ColorAccent2
-import com.example.impulseguard.ui.theme.ColorDivider
+import com.example.impulseguard.ui.theme.ColorBg
 import com.example.impulseguard.ui.theme.ColorSurface
 import com.example.impulseguard.ui.theme.ColorText
 import com.example.impulseguard.ui.theme.FigtreeFamily
 import com.example.impulseguard.ui.theme.HeadingSm
+import com.example.impulseguard.ui.theme.Neutral200
 import com.example.impulseguard.ui.theme.Radius
+import com.example.impulseguard.viewmodel.ImpulseViewModel
 
-private fun roleColors(role: ColorRole) = when (role) {
+internal fun roleColors(role: ColorRole) = when (role) {
     ColorRole.ACCENT -> Accent200 to Accent800
     ColorRole.ACCENT2 -> Accent2_200 to Accent2_800
 }
 
-private fun tagStyle(tag: PurchaseTag) = when (tag) {
+internal fun tagStyle(tag: PurchaseTag) = when (tag) {
     PurchaseTag.IMPULSE -> TagStyle.Accent
     PurchaseTag.PLANNED -> TagStyle.Accent2
     PurchaseTag.REGRET -> TagStyle.Neutral
@@ -60,91 +65,59 @@ private fun tagStyle(tag: PurchaseTag) = when (tag) {
 @Composable
 fun HomeTab(state: ImpulseViewModel) {
     LazyColumn(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(0.dp),
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 18.dp),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
             ) {
                 Column {
-                    Text("IMPULSEGUARD", fontFamily = FigtreeFamily, fontSize = 12.sp, letterSpacing = 1.sp, color = com.example.impulseguard.ui.theme.Accent700)
+                    Text("IMPULSEGUARD", fontFamily = FigtreeFamily, fontSize = 12.sp, letterSpacing = 1.sp, color = Accent700)
                     Text("This month", style = HeadingSm.copy(fontSize = 26.sp), color = ColorText)
                 }
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(ColorAccent)
-                        .padding(1.dp),
-                ) {
-                    Box(modifier = Modifier.padding(8.dp)) {
-                        Text("IG", fontFamily = com.example.impulseguard.ui.theme.CaprasimoFamily, fontSize = 15.sp, color = com.example.impulseguard.ui.theme.ColorBg)
-                    }
+                Box(modifier = Modifier.clip(CircleShape).background(ColorAccent).padding(9.dp)) {
+                    Text("IG", fontFamily = CaprasimoFamily, fontSize = 15.sp, color = ColorBg)
                 }
+            }
+        }
+
+        if (state.isPaused) {
+            item {
+                Banner(
+                    text = "Monitoring is paused until midnight.",
+                    action = "Resume",
+                    background = Neutral200,
+                    onAction = state::togglePause,
+                )
             }
         }
 
         state.reinforceMsg?.let { msg ->
-            item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(Radius.md))
-                        .background(Accent2_200.copy(alpha = 0.6f))
-                        .padding(horizontal = 14.dp, vertical = 12.dp)
-                        .padding(bottom = 16.dp),
-                ) {
-                    Text(msg, fontFamily = FigtreeFamily, fontSize = 13.5.sp, color = Accent2_800)
-                }
+            item { Banner(text = msg, background = Accent2_200.copy(alpha = 0.6f)) }
+        }
+
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                StatCard("Opens", "${state.opensThisMonth}", Modifier.weight(1f))
+                StatCard("Spent", "₹${formatRupees(state.spentThisMonth)}", Modifier.weight(1f))
             }
         }
 
         item {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 18.dp),
-            ) {
-                OrganicCard(modifier = Modifier.weight(1f)) {
-                    Column {
-                        CardKicker("Opens")
-                        Text("${state.totalOpensMonth}", fontFamily = com.example.impulseguard.ui.theme.CaprasimoFamily, fontSize = 26.sp, color = ColorText)
-                    }
-                }
-                OrganicCard(modifier = Modifier.weight(1f)) {
-                    Column {
-                        CardKicker("Spent")
-                        Text("₹${formatRupees(state.totalSpentMonth)}", fontFamily = com.example.impulseguard.ui.theme.CaprasimoFamily, fontSize = 26.sp, color = ColorText)
-                    }
-                }
-            }
-        }
-
-        item {
-            OrganicCard(
-                onClick = { state.tab = Tab.STREAK },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 20.dp),
-            ) {
+            OrganicCard(onClick = { state.tab = Tab.STREAK }, modifier = Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Accent2_200)
-                            .padding(11.dp),
-                    ) {
+                    Box(modifier = Modifier.clip(CircleShape).background(Accent2_200).padding(11.dp)) {
                         StreakIcon(Accent2_700)
                     }
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("${state.streakCurrentRun} of your last 10 opens — no purchase", fontFamily = FigtreeFamily, fontSize = 14.5.sp, color = ColorText, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                        Text(
+                            "${state.streakCurrentRun} of your last 10 opens — no purchase",
+                            fontFamily = FigtreeFamily, fontSize = 14.5.sp, color = ColorText, fontWeight = FontWeight.Bold,
+                        )
                         Text("Tap to see your streak", fontFamily = FigtreeFamily, fontSize = 12.5.sp, color = ColorText.copy(alpha = 0.65f))
                     }
                     ChevronRightIcon(ColorText.copy(alpha = 0.4f))
@@ -153,11 +126,26 @@ fun HomeTab(state: ImpulseViewModel) {
         }
 
         item {
-            Text("Recent activity", style = HeadingSm.copy(fontSize = 16.sp), color = ColorText, modifier = Modifier.padding(bottom = 4.dp))
-            Text("Real-time log — this is what feeds every pause screen.", fontFamily = FigtreeFamily, fontSize = 12.5.sp, color = ColorText.copy(alpha = 0.6f), modifier = Modifier.padding(bottom = 10.dp))
+            PrimaryButton(
+                text = "Log a purchase",
+                onClick = { state.openLogSheet() },
+                modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+            )
         }
 
-        items(state.purchaseLog) { entry ->
+        item { SectionHeader("Recent activity", "Real-time log — this is what feeds every pause screen.") }
+
+        if (state.purchaseLog.isEmpty()) {
+            item {
+                Text(
+                    "Nothing logged yet. Log a purchase above, or turn on Smarter tracking in Settings to catch payments automatically.",
+                    fontFamily = FigtreeFamily, fontSize = 13.sp, color = ColorText.copy(alpha = 0.6f),
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+            }
+        }
+
+        items(state.purchaseLog, key = { it.id }) { entry ->
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -165,25 +153,29 @@ fun HomeTab(state: ImpulseViewModel) {
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(Radius.md))
                     .background(ColorSurface)
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                    .padding(bottom = 0.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 IconBadge(entry.initial, Accent200, Accent800, size = 30.dp, fontSize = 12.sp)
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("${entry.appName} · ₹${formatRupees(entry.amount)}", fontFamily = FigtreeFamily, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, fontSize = 13.5.sp, color = ColorText)
+                    Text("${entry.appName} · ₹${formatRupees(entry.amount)}", fontFamily = FigtreeFamily, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, color = ColorText)
                     Text(entry.timeAgo, fontFamily = FigtreeFamily, fontSize = 11.5.sp, color = ColorText.copy(alpha = 0.6f))
                 }
                 OrganicTag(tagLabel(entry.tag), tagStyle(entry.tag))
             }
-            Box(modifier = Modifier.padding(top = 8.dp))
         }
 
-        item {
-            Text("Try it — simulate opening an app", style = HeadingSm.copy(fontSize = 16.sp), color = ColorText, modifier = Modifier.padding(top = 14.dp, bottom = 4.dp))
-            Text("This app polls in the background; here you can trigger that moment yourself.", fontFamily = FigtreeFamily, fontSize = 12.5.sp, color = ColorText.copy(alpha = 0.6f), modifier = Modifier.padding(bottom = 10.dp))
+        val enabledApps = state.watchedApps.filter { it.enabled }
+        if (enabledApps.isNotEmpty()) {
+            item {
+                SectionHeader(
+                    "See the pause screen",
+                    "Exactly what appears when you open an app past your limits — a preview, nothing is recorded.",
+                    modifier = Modifier.padding(top = 14.dp),
+                )
+            }
         }
 
-        items(state.watchedApps.filter { it.enabled }) { app ->
+        items(enabledApps, key = { it.id }) { app ->
             val (bg, fg) = roleColors(app.colorRole)
             val today = state.opensToday[app.id] ?: 0
             Row(
@@ -193,18 +185,63 @@ fun HomeTab(state: ImpulseViewModel) {
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(Radius.md))
                     .background(ColorSurface)
-                    .clickable { state.simulateOpen(app.id) }
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
-                    .padding(bottom = 0.dp),
+                    .clickable { state.previewPause(app.id) }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
             ) {
                 IconBadge(app.initial, bg, fg, size = 34.dp, fontSize = 13.sp)
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Open ${app.name}", fontFamily = FigtreeFamily, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, fontSize = 13.5.sp, color = ColorText)
-                    Text("$today today · pauses at ${state.escalationThreshold}", fontFamily = FigtreeFamily, fontSize = 11.5.sp, color = ColorText.copy(alpha = 0.6f))
+                    Text(app.name, fontFamily = FigtreeFamily, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, color = ColorText)
+                    Text(
+                        "$today today · pauses at ${state.settings.escalationThreshold}",
+                        fontFamily = FigtreeFamily, fontSize = 11.5.sp, color = ColorText.copy(alpha = 0.6f),
+                    )
                 }
-                Text("Simulate", fontFamily = FigtreeFamily, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, fontSize = 11.sp, color = com.example.impulseguard.ui.theme.Accent700)
+                Text("Preview", fontFamily = FigtreeFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Accent700)
             }
-            Box(modifier = Modifier.padding(top = 8.dp))
+        }
+    }
+}
+
+@Composable
+private fun StatCard(kicker: String, value: String, modifier: Modifier) {
+    OrganicCard(modifier = modifier) {
+        Column {
+            CardKicker(kicker)
+            Text(value, fontFamily = CaprasimoFamily, fontSize = 26.sp, color = ColorText)
+        }
+    }
+}
+
+@Composable
+private fun SectionHeader(title: String, subtitle: String, modifier: Modifier = Modifier) {
+    Column(modifier = modifier.padding(bottom = 2.dp)) {
+        Text(title, style = HeadingSm.copy(fontSize = 16.sp), color = ColorText, modifier = Modifier.padding(bottom = 4.dp))
+        Text(subtitle, fontFamily = FigtreeFamily, fontSize = 12.5.sp, color = ColorText.copy(alpha = 0.6f))
+    }
+}
+
+@Composable
+private fun Banner(
+    text: String,
+    background: androidx.compose.ui.graphics.Color,
+    action: String? = null,
+    onAction: () -> Unit = {},
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Radius.md))
+            .background(background)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        Text(text, fontFamily = FigtreeFamily, fontSize = 13.5.sp, color = Accent2_800, modifier = Modifier.weight(1f))
+        if (action != null) {
+            Text(
+                action,
+                fontFamily = FigtreeFamily, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Accent700,
+                modifier = Modifier.clickable(onClick = onAction).padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
+            )
         }
     }
 }

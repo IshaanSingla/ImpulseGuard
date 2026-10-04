@@ -110,11 +110,11 @@ fun OnboardingScreen(state: ImpulseViewModel) {
                     when (state.onboardStep) {
                         0 -> state.advanceOnboarding()
                         1 -> {
-                            context.startActivity(PermissionsHelper.usageAccessIntent(context))
+                            PermissionsHelper.launchFirstAvailable(context, PermissionsHelper.usageAccessIntents(context))
                             state.advanceOnboarding()
                         }
                         else -> {
-                            context.startActivity(PermissionsHelper.overlayPermissionIntent(context))
+                            PermissionsHelper.launchFirstAvailable(context, PermissionsHelper.overlayIntents(context))
                             state.completeOnboarding()
                         }
                     }

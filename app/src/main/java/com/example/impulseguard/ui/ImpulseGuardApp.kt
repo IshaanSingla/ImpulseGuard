@@ -1,5 +1,6 @@
 package com.example.impulseguard.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,8 +20,7 @@ import com.example.impulseguard.model.Tab
 import com.example.impulseguard.ui.screens.AppsTab
 import com.example.impulseguard.ui.screens.BottomNavBar
 import com.example.impulseguard.ui.screens.HomeTab
-import com.example.impulseguard.ui.screens.InterceptionOverlay
-import com.example.impulseguard.ui.screens.MockWatchedAppScreen
+import com.example.impulseguard.ui.screens.InterceptionOverlayContent
 import com.example.impulseguard.ui.screens.OnboardingScreen
 import com.example.impulseguard.ui.screens.PurchaseLogSheet
 import com.example.impulseguard.ui.screens.SettingsTab
@@ -53,11 +53,7 @@ fun ImpulseGuardApp() {
                 Stage.APP -> {
                     Scaffold(
                         containerColor = ColorBg,
-                        bottomBar = {
-                            if (state.mockApp == null) {
-                                BottomNavBar(currentTab = state.tab, onTabSelected = { state.tab = it })
-                            }
-                        },
+                        bottomBar = { BottomNavBar(currentTab = state.tab, onTabSelected = { state.tab = it }) },
                     ) { padding ->
                         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
                             when (state.tab) {
@@ -69,17 +65,26 @@ fun ImpulseGuardApp() {
                         }
                     }
 
-                    if (state.mockApp != null) {
-                        MockWatchedAppScreen(state)
-                    }
-
-                    if (state.logSheetOpen) {
+                    state.logSheet?.let { sheet ->
                         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-                        PurchaseLogSheet(state, sheetState)
+                        PurchaseLogSheet(
+                            sheet = sheet,
+                            apps = state.watchedApps,
+                            sheetState = sheetState,
+                            onChange = state::updateLogSheet,
+                            onSubmit = state::submitLog,
+                            onDismiss = state::closeLogSheet,
+                        )
                     }
 
-                    if (state.overlay != null) {
-                        InterceptionOverlay(state)
+                    state.preview?.let { decision ->
+                        BackHandler(onBack = state::dismissPreview)
+                        InterceptionOverlayContent(
+                            decision = decision,
+                            streakCurrentRun = state.streakCurrentRun,
+                            onContinuePlanned = state::dismissPreview,
+                            onContinueBrowsing = state::dismissPreview,
+                        )
                     }
                 }
             }
