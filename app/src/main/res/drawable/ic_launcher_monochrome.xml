@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Themed-icon layer (Android 13+): one flat colour, the launcher tints it. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FF000000"
+        android:fillType="evenOdd"
+        android:pathData="M54,29L34,36.5V52c0,13 8.5,24.5 20,27.5c11.5,-3 20,-14.5 20,-27.5V36.5L54,29z
+            M48.5,43a2.5,2.5 0 0,1 2.5,2.5v16a2.5,2.5 0 0,1 -5,0v-16a2.5,2.5 0 0,1 2.5,-2.5z
+            M59.5,43a2.5,2.5 0 0,1 2.5,2.5v16a2.5,2.5 0 0,1 -5,0v-16a2.5,2.5 0 0,1 2.5,-2.5z" />
+</vector>
