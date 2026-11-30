@@ -89,12 +89,11 @@ class DaoTest {
         assertTrue(purchases.insert(purchase("a", null)) > 0)
     }
 
-    @Test fun categorySumJoinsThroughTheAppsCategory() = runBlocking {
+    @Test fun appSumOnlyCountsThatApp() = runBlocking {
         purchases.insert(purchase("a", null, amount = 300))
         purchases.insert(purchase("b", null, amount = 700))
-        assertEquals(300, purchases.sumSinceForCategory(AppCategory.FOOD_DELIVERY, 0))
-        assertEquals(700, purchases.sumSinceForCategory(AppCategory.SHOPPING, 0))
-        assertEquals(0, purchases.sumSinceForCategory(AppCategory.OTHER, 0))
+        assertEquals(300, purchases.sumSinceForApp("a", 0))
+        assertEquals(700, purchases.sumSinceForApp("b", 0))
     }
 
     @Test fun toggleIsAtomicInSql() = runBlocking {

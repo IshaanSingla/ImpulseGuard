@@ -1,6 +1,7 @@
 package com.example.impulseguard.permissions
 
 import android.content.Context
+import android.os.ParcelFileDescriptor
 import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.test.core.app.ApplicationProvider
@@ -19,8 +20,10 @@ class PermissionsHelperTest {
     private val pkg = context.packageName
     private val listener = "$pkg/$pkg.service.PaymentNotificationListener"
 
+    /** Blocks until the command finishes: closing the pipe straight away can race it under load. */
     private fun shell(cmd: String) {
-        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(cmd).close()
+        val pfd = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(cmd)
+        ParcelFileDescriptor.AutoCloseInputStream(pfd).use { it.readBytes() }
     }
 
     private fun eventually(expected: Boolean, check: () -> Boolean) {

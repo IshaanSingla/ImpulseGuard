@@ -114,7 +114,7 @@ class ImpulseRepository(
 
     fun spentThisMonth(): Flow<Int> = perMonth { since -> purchases.observeSpentSince(since) }
 
-    /** Spec: money "saved" = no-purchase sessions × your average impulse buy. */
+    /** Money "saved" = paused sessions you walked away from × your average impulse buy. */
     fun savedThisMonth(): Flow<Int> = perMonth { since ->
         combine(sessions.observeWonCountSince(since), purchases.observeAverageImpulseAmount()) { won, avg ->
             won * (avg?.roundToInt() ?: DEFAULT_AVG_IMPULSE)
@@ -179,11 +179,12 @@ class ImpulseRepository(
 
     suspend fun getWatchedApp(appId: String): WatchedApp? = apps.getByPackage(appId)?.toDomain()
 
+    /** The watched app opened most recently — the likeliest place a purchase just happened. */
+    suspend fun lastOpenedAppId(): String? = sessions.lastOpenedAppId()
+
     // ---- Settings -----------------------------------------------------------------------
 
     suspend fun setEscalationThreshold(value: Int) = settingsStore.setEscalationThreshold(value)
-    suspend fun setFoodLimit(value: Int) = settingsStore.setFoodLimit(value)
-    suspend fun setShopLimit(value: Int) = settingsStore.setShopLimit(value)
     suspend fun setSmarterTracking(value: Boolean) = settingsStore.setSmarterTracking(value)
     suspend fun setOnboardingComplete(value: Boolean) = settingsStore.setOnboardingComplete(value)
 
@@ -224,7 +225,7 @@ class ImpulseRepository(
 
             val sessionId = sessions.insert(SessionEntity(appId = packageName, startTime = now))
             val opensToday = sessions.countSince(packageName, windows.startOfDay(now))
-            val warning = limitWarning(app, settings, now)
+            val warning = limitWarning(app, now)
             if (opensToday < settings.escalationThreshold && warning == null) {
                 return@withTransaction ForegroundResult.Tracked(sessionId)
             }
@@ -240,7 +241,7 @@ class ImpulseRepository(
             val now = clock.now()
             val app = apps.getByPackage(appId) ?: return@withTransaction null
             val opensToday = sessions.countSince(appId, windows.startOfDay(now))
-            buildDecision(app, null, opensToday, limitWarning(app, settings, now), now, settings.escalationThreshold)
+            buildDecision(app, null, opensToday, limitWarning(app, now), now, settings.escalationThreshold)
         }
     }
 
@@ -349,6 +350,9 @@ class ImpulseRepository(
 
     suspend fun retagPurchase(id: Long, tag: PurchaseTag): Boolean = purchases.updateTag(id, tag) > 0
 
+    /** A wrongly logged purchase would skew every total forever — let the user remove it. */
+    suspend fun deletePurchase(id: Long): Boolean = purchases.delete(id) > 0
+
     // ---- Internals ----------------------------------------------------------------------
 
     private suspend fun buildDecision(
@@ -380,16 +384,9 @@ class ImpulseRepository(
         )
     }
 
-    /** Spec: escalate once spend crosses a self-set weekly limit — category first, then per-app. */
-    private suspend fun limitWarning(app: WatchedAppEntity, settings: UserSettings, now: Long): String? {
+    /** Escalate on every open once this week's spend in the app reaches its weekly limit. */
+    private suspend fun limitWarning(app: WatchedAppEntity, now: Long): String? {
         val weekStart = windows.startOfWeek(now)
-        settings.categoryLimit(app.category)?.let { limit ->
-            val spent = purchases.sumSinceForCategory(app.category, weekStart)
-            if (spent >= limit) {
-                return "You're past your ₹${formatRupees(limit)} weekly " +
-                    "${app.category.label.lowercase()} limit — ₹${formatRupees(spent)} so far this week."
-            }
-        }
         val spent = purchases.sumSinceForApp(app.packageName, weekStart)
         if (spent >= app.weeklyLimit) {
             return "You're past your ₹${formatRupees(app.weeklyLimit)} weekly limit for ${app.name} — " +

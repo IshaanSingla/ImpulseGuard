@@ -14,6 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -53,6 +54,9 @@ import com.example.impulseguard.util.getInstalledLaunchableApps
 import com.example.impulseguard.viewmodel.ImpulseViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+private const val LIMIT_SLIDER_MIN = 100f
+private const val LIMIT_SLIDER_MAX = 20_000f
 
 @Composable
 fun AppsTab(state: ImpulseViewModel) {
@@ -141,6 +145,7 @@ private fun AddAppDialog(
     val context = LocalContext.current
     var apps by remember { mutableStateOf<List<InstalledApp>?>(null) }
     var category by remember { mutableStateOf(AppCategory.SHOPPING) }
+    var query by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         apps = withContext(Dispatchers.IO) { getInstalledLaunchableApps(context) }
     }
@@ -150,7 +155,7 @@ private fun AddAppDialog(
         title = { Text("Add an app to watch") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Category — sets which weekly limit applies", fontFamily = FigtreeFamily, fontSize = 12.sp, color = ColorText.copy(alpha = 0.7f))
+                Text("Category", fontFamily = FigtreeFamily, fontSize = 12.sp, color = ColorText.copy(alpha = 0.7f))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     AppCategory.entries.forEach { c ->
                         Text(
@@ -165,12 +170,28 @@ private fun AddAppDialog(
                         )
                     }
                 }
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search apps") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 val list = apps
                 if (list == null) {
                     Text("Loading apps…", fontFamily = FigtreeFamily, fontSize = 13.sp)
                 } else {
-                    val available = list.filter { it.packageName !in watchedIds }
-                    if (available.isEmpty()) Text("Every installed app is already watched.", fontFamily = FigtreeFamily, fontSize = 13.sp)
+                    val q = query.trim()
+                    val available = list.filter {
+                        it.packageName !in watchedIds &&
+                            (q.isEmpty() || it.name.contains(q, ignoreCase = true) || it.packageName.contains(q, ignoreCase = true))
+                    }
+                    if (available.isEmpty()) {
+                        Text(
+                            if (q.isEmpty()) "Every installed app is already watched." else "No app matches \"$q\".",
+                            fontFamily = FigtreeFamily, fontSize = 13.sp,
+                        )
+                    }
                     LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
                         items(available, key = { it.packageName }) { app ->
                             Text(
@@ -193,7 +214,9 @@ private fun EditAppDialog(
     onRemove: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var limit by remember(app.id) { mutableFloatStateOf(app.weeklyLimit.toFloat()) }
+    var limit by remember(app.id) {
+        mutableFloatStateOf(app.weeklyLimit.toFloat().coerceIn(LIMIT_SLIDER_MIN, LIMIT_SLIDER_MAX))
+    }
     var confirmRemove by remember(app.id) { mutableStateOf(false) }
 
     AlertDialog(
@@ -211,7 +234,7 @@ private fun EditAppDialog(
                     Slider(
                         value = limit,
                         onValueChange = { limit = (it / 100).toInt() * 100f },
-                        valueRange = 500f..10_000f,
+                        valueRange = LIMIT_SLIDER_MIN..LIMIT_SLIDER_MAX,
                         colors = SliderDefaults.colors(
                             thumbColor = ColorAccent,
                             activeTrackColor = ColorAccent,

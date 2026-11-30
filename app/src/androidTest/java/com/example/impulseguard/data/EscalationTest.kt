@@ -81,16 +81,16 @@ class EscalationTest {
 
     // ---- Weekly spend limits -----------------------------------------------------------------
 
-    @Test fun categoryLimitPausesTheVeryFirstOpen() = runBlocking {
-        repo.logManualPurchase(FOOD, 2100, PurchaseTag.PLANNED) // food limit defaults to ₹2,000
-        val d = env.freshOpen(FOOD2).decision()
+    @Test fun appLimitPausesTheVeryFirstOpen() = runBlocking {
+        repo.logManualPurchase(FOOD, 2100, PurchaseTag.PLANNED) // app limit defaults to ₹2,000
+        val d = env.freshOpen(FOOD).decision()
         assertNotNull(d.limitWarning)
-        assertTrue(d.limitWarning!!, d.limitWarning!!.contains("₹2,000 weekly food delivery limit"))
+        assertTrue(d.limitWarning!!, d.limitWarning!!.contains("₹2,000 weekly limit for Food"))
         assertTrue(d.limitWarning!!, d.limitWarning!!.contains("₹2,100 so far"))
     }
 
-    @Test fun categoryLimitOnlyCountsThatCategory() = runBlocking {
-        repo.logManualPurchase(SHOP, 2500, PurchaseTag.IMPULSE) // under the ₹3,000 shopping limit
+    @Test fun anotherAppsSpendDoesNotCount() = runBlocking {
+        repo.logManualPurchase(FOOD2, 2500, PurchaseTag.IMPULSE)
         assertTrue(env.freshOpen(FOOD) is ForegroundResult.Tracked)
     }
 
@@ -113,26 +113,10 @@ class EscalationTest {
         assertTrue(d.limitWarning!!, d.limitWarning!!.contains("₹500 weekly limit for Other"))
     }
 
-    @Test fun perAppLimitAppliesEvenUnderTheCategoryLimit() = runBlocking {
-        repo.setWeeklyLimit(FOOD, 300)
-        repo.logManualPurchase(FOOD, 400, PurchaseTag.PLANNED) // under the ₹2,000 category limit
-        val d = env.freshOpen(FOOD).decision()
-        assertTrue(d.limitWarning!!, d.limitWarning!!.contains("weekly limit for Food"))
-    }
-
-    @Test fun raisingBothLimitsStopsTheEscalation() = runBlocking {
+    @Test fun raisingTheLimitStopsTheEscalation() = runBlocking {
         repo.logManualPurchase(FOOD, 2100, PurchaseTag.IMPULSE)
-        repo.setFoodLimit(5000)
         repo.setWeeklyLimit(FOOD, 5000)
         assertTrue(env.freshOpen(FOOD) is ForegroundResult.Tracked)
-    }
-
-    @Test fun theStricterOfCategoryAndAppLimitWins() = runBlocking {
-        // Raising only the category limit doesn't help if the app's own limit is still crossed.
-        repo.logManualPurchase(FOOD, 2100, PurchaseTag.IMPULSE)
-        repo.setFoodLimit(5000)
-        val d = (env.freshOpen(FOOD) as ForegroundResult.ShowOverlay).decision
-        assertTrue(d.limitWarning!!, d.limitWarning!!.contains("weekly limit for Food"))
     }
 
     @Test fun belowThresholdAndUnderLimitsHasNoWarning() = runBlocking {

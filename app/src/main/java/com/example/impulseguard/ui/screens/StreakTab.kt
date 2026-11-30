@@ -103,7 +103,7 @@ fun StreakTab(state: ImpulseViewModel) {
                 }
                 Text("₹${formatRupees(state.savedThisMonth)}", fontFamily = CaprasimoFamily, fontSize = 24.sp, color = Accent700)
                 Text(
-                    "Based on your average impulse-buy size across no-purchase sessions.",
+                    "Each time the pause screen appeared and you didn't buy, counted at your average impulse buy.",
                     fontFamily = FigtreeFamily, fontSize = 12.sp, color = ColorText.copy(alpha = 0.6f),
                     modifier = Modifier.padding(top = 4.dp),
                 )

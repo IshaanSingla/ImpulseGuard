@@ -22,8 +22,10 @@ android {
 
     buildTypes {
         release {
+            // R8 code + resource shrinking. Room, WorkManager and Compose ship their own
+            // keep rules; app-specific ones go in src/main/keepRules/.
             optimization {
-                enable = false
+                enable = true
             }
         }
     }

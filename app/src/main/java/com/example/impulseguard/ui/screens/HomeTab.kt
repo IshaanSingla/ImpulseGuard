@@ -86,6 +86,19 @@ fun HomeTab(state: ImpulseViewModel) {
             }
         }
 
+        val issues = state.setupIssues
+        if (issues.isNotEmpty()) {
+            item {
+                Banner(
+                    text = "Tracking isn't fully working — missing: " +
+                        issues.joinToString(", ") { it.name.lowercase() } + ".",
+                    action = "Fix",
+                    background = Accent200,
+                    onAction = { state.tab = Tab.SETTINGS },
+                )
+            }
+        }
+
         if (state.isPaused) {
             item {
                 Banner(
@@ -98,7 +111,7 @@ fun HomeTab(state: ImpulseViewModel) {
         }
 
         state.reinforceMsg?.let { msg ->
-            item { Banner(text = msg, background = Accent2_200.copy(alpha = 0.6f)) }
+            item { Banner(text = msg, background = Accent2_200.copy(alpha = 0.6f), action = "OK", onAction = state::dismissMessage) }
         }
 
         item {
@@ -134,7 +147,7 @@ fun HomeTab(state: ImpulseViewModel) {
             )
         }
 
-        item { SectionHeader("Recent activity", "Real-time log — this is what feeds every pause screen.") }
+        item { SectionHeader("Recent purchases", "Tap one to change its tag or delete it.") }
 
         if (state.purchaseLog.isEmpty()) {
             item {
@@ -154,6 +167,7 @@ fun HomeTab(state: ImpulseViewModel) {
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(Radius.md))
                     .background(ColorSurface)
+                    .clickable { state.openPurchase(entry) }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 IconBadge(entry.initial, Accent200, Accent800, size = 30.dp, fontSize = 12.sp)
@@ -169,8 +183,8 @@ fun HomeTab(state: ImpulseViewModel) {
         if (enabledApps.isNotEmpty()) {
             item {
                 SectionHeader(
-                    "See the pause screen",
-                    "Exactly what appears when you open an app past your limits — a preview, nothing is recorded.",
+                    "Today",
+                    "Opens of each watched app since midnight.",
                     modifier = Modifier.padding(top = 14.dp),
                 )
             }
@@ -186,18 +200,18 @@ fun HomeTab(state: ImpulseViewModel) {
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(Radius.md))
                     .background(ColorSurface)
-                    .clickable { state.previewPause(app.id) }
                     .padding(horizontal = 14.dp, vertical = 12.dp),
             ) {
                 IconBadge(app.initial, bg, fg, size = 34.dp, fontSize = 13.sp)
                 Column(modifier = Modifier.weight(1f)) {
                     Text(app.name, fontFamily = FigtreeFamily, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, color = ColorText)
+                    val threshold = state.settings.escalationThreshold
                     Text(
-                        "$today today · pauses at ${state.settings.escalationThreshold}",
+                        if (today >= threshold) "Pausing on every open now" else "Pauses from open $threshold",
                         fontFamily = FigtreeFamily, fontSize = 11.5.sp, color = ColorText.copy(alpha = 0.6f),
                     )
                 }
-                Text("Preview", fontFamily = FigtreeFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Accent700)
+                Text("$today", fontFamily = CaprasimoFamily, fontSize = 18.sp, color = Accent700)
             }
         }
     }

@@ -63,6 +63,9 @@ interface SessionDao {
     @Query("SELECT COUNT(*) FROM sessions WHERE appId = :appId AND startTime >= :sinceMillis")
     suspend fun countSince(appId: String, sinceMillis: Long): Int
 
+    @Query("SELECT appId FROM sessions ORDER BY startTime DESC LIMIT 1")
+    suspend fun lastOpenedAppId(): String?
+
     @Query("SELECT * FROM sessions WHERE endTime IS NOT NULL ORDER BY endTime DESC LIMIT 1")
     suspend fun getMostRecentlyClosedSession(): SessionEntity?
 
@@ -90,11 +93,16 @@ interface SessionDao {
     )
     fun observeRecentOutcomes(limit: Int): Flow<List<SessionOutcome>>
 
-    /** Closed sessions this period that no purchase followed — the spec's "money saved" basis. */
+    /**
+     * Closed sessions this period where the pause screen appeared and no purchase
+     * followed — the "money saved" basis. Opens below the threshold never saw a pause,
+     * so a quick order-status check can't be credited as restraint.
+     */
     @Query(
         """
         SELECT COUNT(*) FROM sessions s
         WHERE s.startTime >= :sinceMillis AND s.endTime IS NOT NULL AND s.recovered = 0
+          AND s.overlayShown = 1
           AND NOT EXISTS (SELECT 1 FROM purchase_log p WHERE p.sessionId = s.id)
         """,
     )
@@ -119,6 +127,9 @@ interface PurchaseLogDao {
     @Query("SELECT * FROM purchase_log WHERE id = :id")
     suspend fun getById(id: Long): PurchaseLogEntity?
 
+    @Query("DELETE FROM purchase_log WHERE id = :id")
+    suspend fun delete(id: Long): Int
+
     @Query("UPDATE purchase_log SET tag = :tag WHERE id = :id")
     suspend fun updateTag(id: Long, tag: PurchaseTag): Int
 
@@ -127,15 +138,6 @@ interface PurchaseLogDao {
 
     @Query("SELECT COALESCE(SUM(amount), 0) FROM purchase_log WHERE appId = :appId AND timestamp >= :sinceMillis")
     suspend fun sumSinceForApp(appId: String, sinceMillis: Long): Int
-
-    @Query(
-        """
-        SELECT COALESCE(SUM(p.amount), 0) FROM purchase_log p
-        JOIN watched_apps w ON w.packageName = p.appId
-        WHERE w.category = :category AND p.timestamp >= :sinceMillis
-        """,
-    )
-    suspend fun sumSinceForCategory(category: AppCategory, sinceMillis: Long): Int
 
     @Query("SELECT AVG(amount) FROM purchase_log WHERE tag IN ('IMPULSE', 'REGRET')")
     fun observeAverageImpulseAmount(): Flow<Double?>

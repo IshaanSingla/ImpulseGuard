@@ -16,7 +16,6 @@ import com.example.impulseguard.domain.AmountInput
 import com.example.impulseguard.domain.parseAmountInput
 import com.example.impulseguard.model.AppCategory
 import com.example.impulseguard.model.DayCount
-import com.example.impulseguard.model.OverlayDecision
 import com.example.impulseguard.model.PermissionItem
 import com.example.impulseguard.model.PurchaseLogEntry
 import com.example.impulseguard.model.PurchaseTag
@@ -80,10 +79,12 @@ class ImpulseViewModel(application: Application) : AndroidViewModel(application)
 
     var reinforceMsg by mutableStateOf<String?>(null)
         private set
-    var preview by mutableStateOf<OverlayDecision?>(null)
-        private set
     var logSheet by mutableStateOf<LogSheetState?>(null)
         private set
+    /** The logged purchase the user tapped to retag or delete, if any. */
+    var editingPurchase by mutableStateOf<PurchaseLogEntry?>(null)
+        private set
+    private var messageJob: Job? = null
 
     // Ticks once a minute so "paused for today" lifts at midnight without a write, and
     // "x min ago" labels stay current. Also refreshed on every resume: the ticker's
@@ -93,6 +94,10 @@ class ImpulseViewModel(application: Application) : AndroidViewModel(application)
 
     val streakCurrentRun: Int get() = trailingStreak(last10)
     val isPaused: Boolean get() = settings.isPaused(now)
+
+    /** Required grants that are missing — without them tracking silently does nothing. */
+    val setupIssues: List<PermissionItem>
+        get() = permissions.filter { it.required && !it.granted }
 
     init {
         launchSafely { repo.seedDefaultAppsOnce() }
@@ -154,24 +159,49 @@ class ImpulseViewModel(application: Application) : AndroidViewModel(application)
         permissions = permissions.map { if (it.id == id) it.copy(whyOpen = !it.whyOpen) else it }
     }
 
-    // ---- Pause-screen preview --------------------------------------------------------------
+    // ---- Messages --------------------------------------------------------------------------
 
-    /** Shows the real pause screen for [appId] with today's real numbers — and writes nothing. */
-    fun previewPause(appId: String) = launchSafely {
-        reinforceMsg = null
-        preview = repo.previewOverlay(appId)
+    /** Shows a short confirmation banner that clears itself, so stale messages never pile up. */
+    private fun showMessage(text: String) {
+        messageJob?.cancel()
+        reinforceMsg = text
+        messageJob = viewModelScope.launch {
+            delay(MESSAGE_MILLIS)
+            reinforceMsg = null
+        }
     }
 
-    fun dismissPreview() {
-        val app = preview?.appName
-        preview = null
-        if (app != null) reinforceMsg = "That's the pause you'll see when you open $app past your limits."
+    fun dismissMessage() {
+        messageJob?.cancel()
+        reinforceMsg = null
+    }
+
+    // ---- Editing logged purchases ------------------------------------------------------------
+
+    fun openPurchase(entry: PurchaseLogEntry) {
+        editingPurchase = entry
+    }
+
+    fun closePurchase() {
+        editingPurchase = null
+    }
+
+    fun retagPurchase(id: Long, tag: PurchaseTag) = launchSafely {
+        editingPurchase = null
+        repo.retagPurchase(id, tag)
+    }
+
+    fun deletePurchase(id: Long) = launchSafely {
+        editingPurchase = null
+        if (repo.deletePurchase(id)) showMessage("Purchase deleted.")
     }
 
     // ---- Manual purchase logging -----------------------------------------------------------
 
-    fun openLogSheet(appId: String? = null) {
-        val default = appId ?: watchedApps.firstOrNull { it.enabled }?.id ?: watchedApps.firstOrNull()?.id
+    fun openLogSheet(appId: String? = null) = launchSafely {
+        // Default to the app you were most likely just buying in, not whatever sorts first.
+        val recent = repo.lastOpenedAppId()?.takeIf { id -> watchedApps.any { it.id == id } }
+        val default = appId ?: recent ?: watchedApps.firstOrNull { it.enabled }?.id ?: watchedApps.firstOrNull()?.id
         logSheet = LogSheetState(appId = default)
     }
 
@@ -198,11 +228,13 @@ class ImpulseViewModel(application: Application) : AndroidViewModel(application)
             repo.logManualPurchase(appId, amount, sheet.tag)
             logSheet = null
             tab = Tab.HOME
-            reinforceMsg = if (sheet.tag == PurchaseTag.PLANNED) {
-                "Logged ₹${formatRupees(amount)} as planned — that still counts as a win."
-            } else {
-                "Logged ₹${formatRupees(amount)}. Noticing is the whole point."
-            }
+            showMessage(
+                if (sheet.tag == PurchaseTag.PLANNED) {
+                    "Logged ₹${formatRupees(amount)} as planned."
+                } else {
+                    "Logged ₹${formatRupees(amount)}. Noticing is the whole point."
+                },
+            )
         }
     }
 
@@ -211,7 +243,7 @@ class ImpulseViewModel(application: Application) : AndroidViewModel(application)
     fun toggleAppEnabled(appId: String) = launchSafely { repo.toggleAppEnabled(appId) }
 
     fun addWatchedApp(packageName: String, name: String, category: AppCategory) = launchSafely {
-        if (!repo.addWatchedApp(packageName, name, category)) reinforceMsg = "$name is already being watched."
+        if (!repo.addWatchedApp(packageName, name, category)) showMessage("$name is already being watched.")
     }
 
     fun removeWatchedApp(appId: String) = launchSafely { repo.removeWatchedApp(appId) }
@@ -221,8 +253,6 @@ class ImpulseViewModel(application: Application) : AndroidViewModel(application)
     // ---- Settings (sliders commit on release, not per pixel) -------------------------------
 
     fun setEscalationThreshold(value: Int) = launchSafely { repo.setEscalationThreshold(value) }
-    fun setFoodLimit(value: Int) = launchSafely { repo.setFoodLimit(value) }
-    fun setShopLimit(value: Int) = launchSafely { repo.setShopLimit(value) }
     fun setSmarterTracking(enabled: Boolean) = launchSafely { repo.setSmarterTracking(enabled) }
 
     fun togglePause() = launchSafely {
@@ -248,14 +278,15 @@ class ImpulseViewModel(application: Application) : AndroidViewModel(application)
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "operation failed", e)
-                reinforceMsg = "Something went wrong — please try again."
+                showMessage("Something went wrong — please try again.")
                 onError()
             }
         }
 
     private companion object {
         const val TAG = "ImpulseViewModel"
-        const val ONBOARDING_LAST_STEP = 2
+        const val ONBOARDING_LAST_STEP = 3
+        const val MESSAGE_MILLIS = 5_000L
     }
 }
 
@@ -263,6 +294,7 @@ private fun buildPermissionItems(context: Context, whyOpenById: Map<String, Bool
     PermissionItem(
         id = "usage",
         name = "App usage access",
+        required = true,
         granted = PermissionsHelper.hasUsageAccess(context),
         whyOpen = whyOpenById["usage"] ?: false,
         why = "Lets ImpulseGuard notice when you open a watched app — nothing else is read.",
@@ -270,6 +302,7 @@ private fun buildPermissionItems(context: Context, whyOpenById: Map<String, Bool
     PermissionItem(
         id = "overlay",
         name = "Display over other apps",
+        required = true,
         granted = PermissionsHelper.hasOverlayPermission(context),
         whyOpen = whyOpenById["overlay"] ?: false,
         why = "Needed to show the pause screen on top of the app you just opened. Always dismissible in one tap.",
@@ -284,6 +317,7 @@ private fun buildPermissionItems(context: Context, whyOpenById: Map<String, Bool
     PermissionItem(
         id = "battery",
         name = "Unrestricted battery",
+        required = true,
         granted = PermissionsHelper.isIgnoringBatteryOptimizations(context),
         whyOpen = whyOpenById["battery"] ?: false,
         why = "Battery saver and phone-maker cleaners kill background watchers. Without this, tracking can silently stop and your numbers go wrong.",

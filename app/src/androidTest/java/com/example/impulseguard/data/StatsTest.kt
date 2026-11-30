@@ -107,13 +107,23 @@ class StatsTest {
         assertEquals(250, repo.spentThisMonth().first())
     }
 
+    @Test fun savedOnlyCountsOpensThatWerePaused() = runBlocking {
+        visit(FOOD) // below the default threshold of 3 — no pause, no credit
+        assertEquals(0, repo.savedThisMonth().first())
+        repo.setEscalationThreshold(1)
+        visit(FOOD)
+        assertEquals(ImpulseRepository.DEFAULT_AVG_IMPULSE, repo.savedThisMonth().first())
+    }
+
     @Test fun savedUsesTheDefaultAverageWhenThereAreNoImpulseBuys() = runBlocking {
+        repo.setEscalationThreshold(1)
         visit(FOOD)
         visit(SHOP)
         assertEquals(2 * ImpulseRepository.DEFAULT_AVG_IMPULSE, repo.savedThisMonth().first())
     }
 
     @Test fun savedUsesYourOwnAverageImpulseBuy() = runBlocking {
+        repo.setEscalationThreshold(1)
         visit(FOOD)
         visit(FOOD)
         val lost = visit(SHOP)
@@ -124,6 +134,7 @@ class StatsTest {
     }
 
     @Test fun savedCountsTheWholeMonthNotJustTheLastTen() = runBlocking {
+        repo.setEscalationThreshold(1)
         repeat(12) { visit(FOOD) }
         assertEquals(12 * ImpulseRepository.DEFAULT_AVG_IMPULSE, repo.savedThisMonth().first())
     }

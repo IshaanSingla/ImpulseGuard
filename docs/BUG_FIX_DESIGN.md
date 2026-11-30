@@ -83,3 +83,36 @@ Now:
 
 - Unit tests for `resolveForeground`, payment-parser promo rejections, and pause-length escalation.
 - `./gradlew :app:testDebugUnitTest` and `:app:assembleDebug` (instrumented tests need a device/emulator: `./gradlew :app:connectedDebugAndroidTest`).
+
+---
+
+# Round 2 — production review (30 Nov 2026)
+
+## Removed
+
+| Feature | Why |
+|---|---|
+| Category weekly limits (Food / Shopping sliders in Settings) | Duplicated the per-app weekly limit: every open was checked against two different limits, and "Other" apps had none. Per-app limits (Apps tab) remain. |
+| "See the pause screen" preview list on Home | Demo-only; replaced by a **Today** list showing opens per app and whether it's pausing on every open yet. |
+
+## Fixed
+
+- **₹ saved was inflated:** it credited ₹450-ish for every visit without a purchase, including quick order-status checks. It now counts only visits where the **pause screen appeared** and no purchase followed.
+- **Wrong purchases were permanent:** tap a purchase on Home to retag it or delete it (with confirmation). Totals, streak and saved figures recompute.
+- **Onboarding let you through without granting anything**, leaving tracking silently dead. Each permission step now waits for the grant (or an explicit "Not now"), a 4th step asks for unrestricted battery, and Home shows a **"Tracking isn't fully working"** banner with a Fix button while any required permission is missing.
+- Confirmation banners now clear themselves after 5 s.
+- "Log a purchase" defaults to the watched app you opened most recently, not the first one alphabetically.
+- Add-app dialog has a search box; the weekly-limit slider covers ₹100–₹20,000 and can't display a value outside its range.
+- Notification icons were the full-colour launcher art, which Android renders as a blank square; now a proper monochrome shield.
+- Release builds now run R8 code and resource shrinking (≈1.8 MB APK). Smoke-tested on an emulator.
+- Copy updated everywhere the old behaviour was described ("3–5 seconds", "no blocking", category limits, "1 opens/day").
+- Test fix: `PermissionsHelperTest` didn't wait for its shell commands to finish, so it failed intermittently under load.
+
+## Verified on a Pixel 9 emulator (Android 17), shrunk release build
+
+Onboarding with and without grants → Home → add Chrome via the Apps tab → threshold 1 → open Chrome shows the pause screen → back leaves to the home screen → lock for 70 s and unlock on the home screen adds **no** open → Streak shows 1/10 and ₹450 saved → log ₹1,200 → retag/delete it → totals back to ₹0. No crashes in logcat.
+
+## Still open (needs your decision)
+
+- **Package name is `com.example.impulseguard`.** The Play Store rejects `com.example.*`. Changing it makes Android treat the app as a brand-new install, so existing data on your phone would be lost.
+- "Smarter tracking" (reading payment notifications) is unit-tested, but it hasn't been checked against real UPI and bank notifications on your phone.

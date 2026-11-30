@@ -1,6 +1,5 @@
 package com.example.impulseguard.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,8 +19,8 @@ import com.example.impulseguard.model.Tab
 import com.example.impulseguard.ui.screens.AppsTab
 import com.example.impulseguard.ui.screens.BottomNavBar
 import com.example.impulseguard.ui.screens.HomeTab
-import com.example.impulseguard.ui.screens.InterceptionOverlayContent
 import com.example.impulseguard.ui.screens.OnboardingScreen
+import com.example.impulseguard.ui.screens.PurchaseEditDialog
 import com.example.impulseguard.ui.screens.PurchaseLogSheet
 import com.example.impulseguard.ui.screens.SettingsTab
 import com.example.impulseguard.ui.screens.StreakTab
@@ -77,15 +76,12 @@ fun ImpulseGuardApp() {
                         )
                     }
 
-                    state.preview?.let { decision ->
-                        BackHandler(onBack = state::dismissPreview)
-                        InterceptionOverlayContent(
-                            decision = decision,
-                            streakCurrentRun = state.streakCurrentRun,
-                            onContinuePlanned = state::dismissPreview,
-                            onContinueBrowsing = state::dismissPreview,
-                            pauseSeconds = decision.pauseSeconds,
-                            onLeave = state::dismissPreview,
+                    state.editingPurchase?.let { entry ->
+                        PurchaseEditDialog(
+                            entry = entry,
+                            onRetag = { tag -> state.retagPurchase(entry.id, tag) },
+                            onDelete = { state.deletePurchase(entry.id) },
+                            onDismiss = state::closePurchase,
                         )
                     }
                 }

@@ -38,6 +38,29 @@ class PurchaseTest {
 
     // ---- Manual logging: attribution -------------------------------------------------------
 
+    @Test fun deletingAPurchaseRemovesItFromTotalsAndStreak() = runBlocking {
+        repo.onForegroundAppChanged(FOOD)
+        val id = repo.logManualPurchase(FOOD, 700, PurchaseTag.IMPULSE)
+        repo.onForegroundAppChanged(LAUNCHER)
+        assertEquals(700, repo.spentThisMonth().first())
+        assertEquals(false, repo.streakOutcomes.first().last())
+
+        assertTrue(repo.deletePurchase(id))
+        assertEquals(0, repo.spentThisMonth().first())
+        assertEquals(true, repo.streakOutcomes.first().last())
+        assertNull(repo.getPurchase(id))
+        // Deleting twice is harmless.
+        assertEquals(false, repo.deletePurchase(id))
+    }
+
+    @Test fun retaggingAPurchaseKeepsItsAmount() = runBlocking {
+        val id = repo.logManualPurchase(FOOD, 300, PurchaseTag.IMPULSE)
+        assertTrue(repo.retagPurchase(id, PurchaseTag.PLANNED))
+        val p = repo.getPurchase(id)!!
+        assertEquals(PurchaseTag.PLANNED, p.tag)
+        assertEquals(300, p.amount)
+    }
+
     @Test fun manualLogAttachesToTheOpenSessionOfThatApp() = runBlocking {
         val s = sessionOf(repo.onForegroundAppChanged(FOOD))
         val id = repo.logManualPurchase(FOOD, 450, PurchaseTag.IMPULSE)

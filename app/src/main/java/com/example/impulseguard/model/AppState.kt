@@ -84,6 +84,8 @@ data class PurchaseLogEntry(
 data class PermissionItem(
     val id: String,
     val name: String,
+    /** Tracking doesn't work reliably without it (vs. optional extras like notification access). */
+    val required: Boolean = false,
     val granted: Boolean,
     val whyOpen: Boolean,
     val why: String,

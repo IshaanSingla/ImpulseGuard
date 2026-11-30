@@ -67,30 +67,17 @@ fun SettingsTab(state: ImpulseViewModel) {
         CommittedSlider(
             label = "Pause after",
             value = settings.escalationThreshold,
-            format = { "$it opens/day" },
+            format = { if (it == 1) "1 open/day" else "$it opens/day" },
             range = 1f..6f,
             steps = 4,
             step = 1,
             footnote = { v -> if (v <= 1) "Every open of a watched app pauses." else "First ${v - 1} opens each day pass through with no pause." },
             onCommit = state::setEscalationThreshold,
         )
-        CommittedSlider(
-            label = "Food delivery weekly limit",
-            value = settings.foodLimit,
-            format = { "₹${formatRupees(it)}" },
-            range = 500f..6000f,
-            step = 100,
-            footnote = { "Past this, every food-delivery open pauses." },
-            onCommit = state::setFoodLimit,
-        )
-        CommittedSlider(
-            label = "Shopping weekly limit",
-            value = settings.shopLimit,
-            format = { "₹${formatRupees(it)}" },
-            range = 500f..8000f,
-            step = 100,
-            footnote = { "Past this, every shopping open pauses." },
-            onCommit = state::setShopLimit,
+        Text(
+            "Weekly spending limits are set per app in the Apps tab.",
+            fontFamily = FigtreeFamily, fontSize = 12.5.sp, color = ColorText.copy(alpha = 0.6f),
+            modifier = Modifier.padding(bottom = 14.dp),
         )
 
         OrganicCard(modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp)) {

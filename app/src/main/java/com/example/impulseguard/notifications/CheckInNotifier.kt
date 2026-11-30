@@ -52,7 +52,7 @@ class AndroidCheckInNotifier(private val context: Context) : CheckInNotifier {
         notify(
             prompt.notificationId,
             NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_launcher_foreground)
+                .setSmallIcon(R.drawable.ic_stat_guard)
                 .setContentTitle("₹${formatRupees(prompt.amount)} at ${prompt.appName} — planned or impulse?")
                 .setContentText("Payment caught right after your ${prompt.appName} session. One tap to log it.")
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -70,7 +70,7 @@ class AndroidCheckInNotifier(private val context: Context) : CheckInNotifier {
         notify(
             prompt.notificationId,
             NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_launcher_foreground)
+                .setSmallIcon(R.drawable.ic_stat_guard)
                 .setContentTitle("Yesterday's ₹${formatRupees(prompt.amount)} at ${prompt.appName}")
                 .setContentText("Still glad you bought it, or do you regret it?")
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)

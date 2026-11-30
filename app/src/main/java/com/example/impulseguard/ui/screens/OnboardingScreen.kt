@@ -46,6 +46,18 @@ import com.example.impulseguard.ui.theme.Radius
 @Composable
 fun OnboardingScreen(state: ImpulseViewModel) {
     val context = LocalContext.current
+    val step = state.onboardStep
+    // Re-read on every resume, so coming back from system Settings flips the button.
+    fun granted(id: String) = state.permissions.firstOrNull { it.id == id }?.granted == true
+    val permissionId = when (step) {
+        1 -> "usage"
+        2 -> "overlay"
+        3 -> "battery"
+        else -> null
+    }
+    val isGranted = permissionId != null && granted(permissionId)
+    val isLast = step >= LAST_STEP
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -57,29 +69,44 @@ fun OnboardingScreen(state: ImpulseViewModel) {
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.Center,
         ) {
-            when (state.onboardStep) {
+            when (step) {
                 0 -> OnboardStepContent(
                     iconBg = Accent200,
                     icon = { ClockIcon(Accent700) },
                     title = "A pause, not a lecture.",
                     titleStyle = HeadingLg.copy(fontSize = 34.sp),
-                    body = "ImpulseGuard notices when you open Zomato, Swiggy, Amazon or Myntra — and shows you your real spending pattern before you scroll on. No blocking, no guilt. Just a moment to notice.",
+                    body = "ImpulseGuard notices when you open a shopping or delivery app you've chosen to watch — " +
+                        "and shows you your real spending pattern before you scroll on. No guilt. Just a moment to notice.",
                 )
                 1 -> OnboardStepContent(
                     iconBg = Accent2_200,
                     icon = { PhoneIcon(Accent2_700) },
                     title = "App awareness",
                     titleStyle = HeadingSm.copy(fontSize = 30.sp),
-                    body = "Android needs to tell ImpulseGuard which app is in front — that's all this permission does. It never reads what's on your screen, only the app's name.",
+                    body = "Android needs to tell ImpulseGuard which app is in front — that's all this permission does. " +
+                        "It never reads what's on your screen, only the app's name.",
                     note = "Used for: noticing when a watched app opens.\nNever used for: reading messages, screens, or contacts.",
+                    granted = isGranted,
                 )
-                else -> OnboardStepContent(
+                2 -> OnboardStepContent(
                     iconBg = Accent200,
                     icon = { PauseScreenIcon(Accent700) },
                     title = "The pause screen",
                     titleStyle = HeadingSm.copy(fontSize = 30.sp),
-                    body = "This lets the pause screen appear briefly over a watched app. It's dismissible in one tap, always — this app never locks you out.",
-                    note = "Used for: showing your stats for 3–5 seconds.\nNever used for: blocking purchases or apps.",
+                    body = "This lets the pause screen appear over a watched app. You can always close the app straight away; " +
+                        "continuing into it waits 5–30 seconds, longer the more you reopen it.",
+                    note = "Used for: showing your stats before you continue.\nNever used for: reading or blocking anything else.",
+                    granted = isGranted,
+                )
+                else -> OnboardStepContent(
+                    iconBg = Accent2_200,
+                    icon = { PhoneIcon(Accent2_700) },
+                    title = "Keep it running",
+                    titleStyle = HeadingSm.copy(fontSize = 30.sp),
+                    body = "Battery saver and phone-maker cleaners stop background apps. Allow ImpulseGuard to run " +
+                        "unrestricted so tracking doesn't silently stop and your numbers stay right.",
+                    note = "It only checks which app is open while your screen is on — the battery cost is tiny.",
+                    granted = isGranted,
                 )
             }
         }
@@ -91,31 +118,36 @@ fun OnboardingScreen(state: ImpulseViewModel) {
                     .fillMaxWidth()
                     .padding(bottom = 6.dp),
             ) {
-                repeat(3) { i ->
+                repeat(LAST_STEP + 1) { i ->
                     Box(
                         modifier = Modifier
                             .size(width = 22.dp, height = 6.dp)
                             .clip(RoundedCornerShape(3.dp))
-                            .background(ColorAccent.copy(alpha = if (i <= state.onboardStep) 1f else 0.35f)),
+                            .background(ColorAccent.copy(alpha = if (i <= step) 1f else 0.35f)),
                     )
                 }
             }
             PrimaryButton(
-                text = when (state.onboardStep) {
-                    0 -> "Get started"
-                    1 -> "Allow app awareness"
-                    else -> "Allow the pause screen"
+                text = when {
+                    step == 0 -> "Get started"
+                    isGranted -> if (isLast) "Finish" else "Continue"
+                    step == 1 -> "Allow app awareness"
+                    step == 2 -> "Allow the pause screen"
+                    else -> "Allow unrestricted battery"
                 },
                 onClick = {
-                    when (state.onboardStep) {
-                        0 -> state.advanceOnboarding()
-                        1 -> {
-                            PermissionsHelper.launchFirstAvailable(context, PermissionsHelper.usageAccessIntents(context))
-                            state.advanceOnboarding()
-                        }
+                    when {
+                        step == 0 -> state.advanceOnboarding()
+                        isGranted -> if (isLast) state.completeOnboarding() else state.advanceOnboarding()
                         else -> {
-                            PermissionsHelper.launchFirstAvailable(context, PermissionsHelper.overlayIntents(context))
-                            state.completeOnboarding()
+                            // Stay on this step: the button turns into "Continue" once the
+                            // user comes back with the permission granted.
+                            val intents = when (step) {
+                                1 -> PermissionsHelper.usageAccessIntents(context)
+                                2 -> PermissionsHelper.overlayIntents(context)
+                                else -> PermissionsHelper.batteryOptimizationIntents(context)
+                            }
+                            if (!PermissionsHelper.launchFirstAvailable(context, intents)) state.onboardSkip()
                         }
                     }
                 },
@@ -123,7 +155,7 @@ fun OnboardingScreen(state: ImpulseViewModel) {
                     .fillMaxWidth()
                     .padding(vertical = 6.dp),
             )
-            if (state.onboardStep > 0) {
+            if (step > 0 && !isGranted) {
                 GhostButton(
                     text = "Not now",
                     onClick = { state.onboardSkip() },
@@ -134,6 +166,8 @@ fun OnboardingScreen(state: ImpulseViewModel) {
     }
 }
 
+private const val LAST_STEP = 3
+
 @Composable
 private fun OnboardStepContent(
     iconBg: Color,
@@ -142,6 +176,7 @@ private fun OnboardStepContent(
     titleStyle: androidx.compose.ui.text.TextStyle,
     body: String,
     note: String? = null,
+    granted: Boolean = false,
 ) {
     Box(
         modifier = Modifier
@@ -162,6 +197,13 @@ private fun OnboardStepContent(
             color = ColorText.copy(alpha = 0.75f),
             modifier = Modifier.padding(top = 4.dp, bottom = if (note != null) 10.dp else 0.dp),
         )
+        if (granted) {
+            Text(
+                "✓ Allowed",
+                fontFamily = FigtreeFamily, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Accent2_700,
+                modifier = Modifier.padding(bottom = 10.dp),
+            )
+        }
         if (note != null) {
             Box(
                 modifier = Modifier
