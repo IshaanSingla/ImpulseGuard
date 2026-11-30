@@ -51,6 +51,9 @@ interface SessionDao {
     @Query("UPDATE sessions SET endTime = :endTime WHERE id = :sessionId AND endTime IS NULL")
     suspend fun closeSession(sessionId: Long, endTime: Long): Int
 
+    @Query("UPDATE sessions SET endTime = :endTime, recovered = 1 WHERE id = :sessionId AND endTime IS NULL")
+    suspend fun closeRecovered(sessionId: Long, endTime: Long): Int
+
     @Query("UPDATE sessions SET endTime = NULL WHERE id = :sessionId")
     suspend fun reopenSession(sessionId: Long): Int
 
@@ -80,7 +83,7 @@ interface SessionDao {
         SELECT s.id AS id, s.startTime AS startTime,
                NOT EXISTS (SELECT 1 FROM purchase_log p WHERE p.sessionId = s.id) AS won
         FROM sessions s
-        WHERE s.endTime IS NOT NULL
+        WHERE s.endTime IS NOT NULL AND s.recovered = 0
         ORDER BY s.startTime DESC
         LIMIT :limit
         """,
@@ -91,7 +94,7 @@ interface SessionDao {
     @Query(
         """
         SELECT COUNT(*) FROM sessions s
-        WHERE s.startTime >= :sinceMillis AND s.endTime IS NOT NULL
+        WHERE s.startTime >= :sinceMillis AND s.endTime IS NOT NULL AND s.recovered = 0
           AND NOT EXISTS (SELECT 1 FROM purchase_log p WHERE p.sessionId = s.id)
         """,
     )

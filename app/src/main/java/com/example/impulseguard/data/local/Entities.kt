@@ -1,5 +1,6 @@
 package com.example.impulseguard.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -40,6 +41,8 @@ data class SessionEntity(
     val startTime: Long,
     val endTime: Long? = null,
     val overlayShown: Boolean = false,
+    /** Closed by recovery after a process death: an open, but its outcome is unknown. */
+    @ColumnInfo(defaultValue = "0") val recovered: Boolean = false,
 )
 
 @Entity(

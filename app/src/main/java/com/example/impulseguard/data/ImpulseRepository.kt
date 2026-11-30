@@ -27,6 +27,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
@@ -75,6 +76,20 @@ class ImpulseRepository(
     private val apps = db.watchedAppDao()
     private val sessions = db.sessionDao()
     private val purchases = db.purchaseLogDao()
+
+    // Bumped whenever wall-clock time may have jumped relative to coroutine delays
+    // (deep sleep, manual time change, time-zone change); restarts every period ticker.
+    private val clockEpoch = MutableStateFlow(0L)
+
+    /**
+     * Coroutine `delay` runs on the monotonic uptime clock, which stops while the CPU
+     * deep-sleeps. With the monitoring service keeping the process alive for days, a
+     * one-hour delay could take days of real time and leave "today" pointing at an old
+     * date. Call this on resume / screen on / time-change broadcasts.
+     */
+    fun onClockMaybeChanged() {
+        clockEpoch.value = clockEpoch.value + 1
+    }
 
     // ---- Observed state ------------------------------------------------------------------
 
@@ -214,7 +229,7 @@ class ImpulseRepository(
                 return@withTransaction ForegroundResult.Tracked(sessionId)
             }
             sessions.markOverlayShown(sessionId)
-            ForegroundResult.ShowOverlay(buildDecision(app, sessionId, opensToday, warning, now))
+            ForegroundResult.ShowOverlay(buildDecision(app, sessionId, opensToday, warning, now, settings.escalationThreshold))
         }
     }
 
@@ -225,7 +240,7 @@ class ImpulseRepository(
             val now = clock.now()
             val app = apps.getByPackage(appId) ?: return@withTransaction null
             val opensToday = sessions.countSince(appId, windows.startOfDay(now))
-            buildDecision(app, null, opensToday, limitWarning(app, settings, now), now)
+            buildDecision(app, null, opensToday, limitWarning(app, settings, now), now, settings.escalationThreshold)
         }
     }
 
@@ -245,7 +260,9 @@ class ImpulseRepository(
      */
     suspend fun recoverOrphanedSessions(): Int = db.withTransaction {
         val orphans = sessions.getOpenSessions()
-        orphans.forEach { sessions.closeSession(it.id, it.startTime) }
+        // Flagged so they still count as opens but never as "no-purchase wins":
+        // we don't know whether the user bought something before the process died.
+        orphans.forEach { sessions.closeRecovered(it.id, it.startTime) }
         orphans.size
     }
 
@@ -340,6 +357,7 @@ class ImpulseRepository(
         opensToday: Int,
         warning: String?,
         now: Long,
+        threshold: Int,
     ): OverlayDecision {
         val monthStart = windows.startOfMonth(now)
         val lastImpulse = purchases.getLastImpulseForApp(app.packageName)?.let {
@@ -358,6 +376,7 @@ class ImpulseRepository(
             lastImpulse = lastImpulse,
             pattern = timeOfDayPattern(hours),
             limitWarning = warning,
+            pauseSeconds = pauseSecondsFor(opensToday, threshold, warning != null),
         )
     }
 
@@ -379,14 +398,20 @@ class ImpulseRepository(
         return null
     }
 
-    /** Re-runs [query] whenever the calendar period rolls over, so "today" is never stale. */
+    /**
+     * Re-runs [query] whenever the calendar period rolls over, so "today" is never stale.
+     * The ticker restarts on [onClockMaybeChanged] because its delay can't be trusted
+     * across deep sleep.
+     */
     private fun <T> perPeriod(startOf: (Long) -> Long, nextStart: (Long) -> Long, query: (Long) -> Flow<T>): Flow<T> =
-        flow {
-            while (true) {
-                val now = clock.now()
-                emit(startOf(now))
-                // Capped so a time-zone or clock change is picked up within the hour.
-                delay((nextStart(now) - now).coerceIn(MIN_TICK_MS, MAX_TICK_MS))
+        clockEpoch.flatMapLatest {
+            flow {
+                while (true) {
+                    val now = clock.now()
+                    emit(startOf(now))
+                    // Capped so a time-zone or clock change is picked up within the hour.
+                    delay((nextStart(now) - now).coerceIn(MIN_TICK_MS, MAX_TICK_MS))
+                }
             }
         }.distinctUntilChanged().flatMapLatest(query)
 
@@ -401,9 +426,23 @@ class ImpulseRepository(
         const val RESUME_GRACE_MS = 60_000L
         const val PAYMENT_WINDOW_MS = 60_000L
         const val MANUAL_ATTRIBUTION_MS = 10 * 60_000L
+        const val MIN_PAUSE_SECONDS = 5
+        const val MAX_PAUSE_SECONDS = 30
         private const val MIN_TICK_MS = 1_000L
         private const val MAX_TICK_MS = 60 * 60_000L
     }
+}
+
+/**
+ * How long the pause screen holds before offering "let me through". Escalates the
+ * more you reopen the same app today: 5 s at your threshold, +5 s per extra open,
+ * +10 s when you're already past a weekly limit, never more than 30 s. Leaving is
+ * always available immediately — only *continuing* waits.
+ */
+fun pauseSecondsFor(opensToday: Int, threshold: Int, pastLimit: Boolean): Int {
+    val extraOpens = (opensToday - threshold).coerceAtLeast(0)
+    val base = ImpulseRepository.MIN_PAUSE_SECONDS + extraOpens * 5 + if (pastLimit) 10 else 0
+    return base.coerceIn(ImpulseRepository.MIN_PAUSE_SECONDS, ImpulseRepository.MAX_PAUSE_SECONDS)
 }
 
 private fun WatchedAppEntity.toDomain() = WatchedApp(

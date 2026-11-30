@@ -80,6 +80,15 @@ class PaymentParserTest {
     @Test fun `future debit is not a purchase`() =
         assertNull(PaymentParser.parse("₹199 will be debited for your subscription"))
 
+    @Test fun `quick-commerce promo is not a payment`() =
+        assertNull(PaymentParser.parse("Get ₹100 off on your next purchase on Blinkit!"))
+
+    @Test fun `flat discount promo is not a payment`() =
+        assertNull(PaymentParser.parse("Flat ₹150 OFF on your first purchase above ₹499. Use code ZEP150"))
+
+    @Test fun `coupon reminder is not a payment`() =
+        assertNull(PaymentParser.parse("Your coupon worth ₹75 for any purchase expires tonight"))
+
     @Test fun `amount without any payment keyword`() = assertNull(PaymentParser.parse("Big sale! Everything under ₹499"))
 
     @Test fun `keyword without any amount`() = assertNull(PaymentParser.parse("Your order has been paid"))

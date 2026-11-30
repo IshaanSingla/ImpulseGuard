@@ -138,6 +138,7 @@ fun SettingsTab(state: ImpulseViewModel) {
                                         val intents = when (perm.id) {
                                             "usage" -> PermissionsHelper.usageAccessIntents(context)
                                             "overlay" -> PermissionsHelper.overlayIntents(context)
+                                            "battery" -> PermissionsHelper.batteryOptimizationIntents(context)
                                             else -> PermissionsHelper.notificationListenerIntents(context)
                                         }
                                         PermissionsHelper.launchFirstAvailable(context, intents)

@@ -1,7 +1,12 @@
 package com.example.impulseguard
 
 import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.example.impulseguard.data.ImpulseRepository
 import com.example.impulseguard.data.local.AppDatabase
 import com.example.impulseguard.data.settings.SettingsDataStore
@@ -10,6 +15,7 @@ import com.example.impulseguard.domain.TimeWindows
 import com.example.impulseguard.notifications.AndroidCheckInNotifier
 import com.example.impulseguard.notifications.CheckInNotifier
 import com.example.impulseguard.service.PaymentCheckInCoordinator
+import com.example.impulseguard.work.MonitorWatchdogWorker
 import com.example.impulseguard.work.WorkManagerRegretScheduler
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -35,6 +41,26 @@ class ImpulseGuardApplication : Application() {
             windows = windows,
             purchaseListener = WorkManagerRegretScheduler(this, windows, SystemClock),
         )
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        // Wall-clock jumps (manual change, time-zone travel, midnight while asleep) must
+        // refresh every "today" / "this month" figure immediately.
+        ContextCompat.registerReceiver(
+            this,
+            object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) = repository.onClockMaybeChanged()
+            },
+            IntentFilter().apply {
+                addAction(Intent.ACTION_TIME_CHANGED)
+                addAction(Intent.ACTION_TIMEZONE_CHANGED)
+                addAction(Intent.ACTION_DATE_CHANGED)
+            },
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        runCatching { MonitorWatchdogWorker.schedule(this) }
+            .onFailure { Log.w("ImpulseGuard", "watchdog not scheduled", it) }
     }
 
     // A single coordinator per process so its de-duplication memory is shared.

@@ -2,6 +2,7 @@ package com.example.impulseguard.service
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.graphics.PixelFormat
 import android.os.Looper
 import android.view.KeyEvent
@@ -52,11 +53,14 @@ object OverlayController {
                         streakCurrentRun = streakCurrentRun,
                         onContinuePlanned = ::dismiss,
                         onContinueBrowsing = ::dismiss,
+                        pauseSeconds = decision.pauseSeconds,
+                        onLeave = { leave(context) },
                     )
                 }
             }
         }
-        val container = BackDismissFrameLayout(context, onBack = ::dismiss).apply {
+        // Back means "get me out", never "let me through" — otherwise it skips the pause.
+        val container = BackDismissFrameLayout(context, onBack = { leave(context) }).apply {
             // Compose looks these up from the view tree; there's no Activity to inherit them from.
             setViewTreeLifecycleOwner(overlayOwner)
             setViewTreeViewModelStoreOwner(overlayOwner)
@@ -97,6 +101,16 @@ object OverlayController {
         owner = null
         windowManager = null
         showingFor = null
+    }
+
+    /** Dismisses the pause and sends the user to the home screen — the "win" path. */
+    @MainThread
+    fun leave(context: Context) {
+        dismiss()
+        val home = Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_HOME)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(home) }
     }
 
     private fun checkMainThread() =

@@ -63,6 +63,9 @@ object DefaultWatchedApps {
         WatchedApp("in.swiggy.android", "Swiggy", AppCategory.FOOD_DELIVERY, "S", ColorRole.ACCENT, 1500, true),
         WatchedApp("in.amazon.mShop.android.shopping", "Amazon", AppCategory.SHOPPING, "A", ColorRole.ACCENT2, 3000, true),
         WatchedApp("com.myntra.android", "Myntra", AppCategory.SHOPPING, "M", ColorRole.ACCENT2, 2000, false),
+        WatchedApp("com.grofers.customerapp", "Blinkit", AppCategory.FOOD_DELIVERY, "B", ColorRole.ACCENT, 1500, true),
+        WatchedApp("com.zeptoconsumerapp", "Zepto", AppCategory.FOOD_DELIVERY, "Z", ColorRole.ACCENT, 1500, true),
+        WatchedApp("com.flipkart.android", "Flipkart", AppCategory.SHOPPING, "F", ColorRole.ACCENT2, 3000, false),
     )
 }
 
@@ -99,7 +102,11 @@ data class OverlayDecision(
     val lastImpulse: LastPurchase?,
     val pattern: String?,
     val limitWarning: String?,
+    /** Seconds before "let me through" appears; leaving never waits. */
+    val pauseSeconds: Int = DEFAULT_PAUSE_SECONDS,
 )
+
+const val DEFAULT_PAUSE_SECONDS = 5
 
 data class DayCount(val dayStart: Long, val count: Int)
 

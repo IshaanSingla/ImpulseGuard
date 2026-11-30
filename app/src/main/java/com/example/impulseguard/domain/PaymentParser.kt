@@ -22,6 +22,10 @@ object PaymentParser {
         "received", "credited", "refund", "refunded", "cashback", "sent you", "otp",
         "one time password", "request", "requested", "due", "reminder", "failed", "declined",
         "unsuccessful", "reversed", "will be debited", "scheduled", "pending",
+        // Marketing: quick-commerce and delivery apps push "₹100 off your next purchase"
+        // many times a day, and "purchase" alone would read those as payments.
+        "off", "offer", "offers", "discount", "coupon", "voucher", "upto", "up to", "flat",
+        "deal", "deals", "sale", "win", "free", "hurry", "grab", "use code",
     )
 
     // ₹/Rs/INR followed by an amount. Accepts Indian grouping (1,00,000) and paise.

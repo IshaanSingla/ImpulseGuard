@@ -50,6 +50,9 @@ const val PAUSE_SECONDS = 3
 /**
  * The pause screen. Stateless apart from its own countdown, so it's hosted both
  * in-app (preview) and inside the real system overlay window.
+ *
+ * Leaving is offered immediately; the two ways *into* the app only appear once the
+ * countdown ends. That asymmetry is the point: the easy path is the good one.
  */
 @Composable
 fun InterceptionOverlayContent(
@@ -58,6 +61,7 @@ fun InterceptionOverlayContent(
     onContinuePlanned: () -> Unit,
     onContinueBrowsing: () -> Unit,
     pauseSeconds: Int = PAUSE_SECONDS,
+    onLeave: (() -> Unit)? = null,
 ) {
     val (iconBg, iconFg) = roleColors(decision.colorRole)
     var countdown by remember { mutableIntStateOf(pauseSeconds) }
@@ -112,6 +116,14 @@ fun InterceptionOverlayContent(
                 color = Accent2_800,
             )
 
+            if (onLeave != null) {
+                PrimaryButton(
+                    text = "Close ${decision.appName}",
+                    onClick = onLeave,
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp).testTag("pause_leave"),
+                )
+            }
+
             if (countdown > 0) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -123,7 +135,11 @@ fun InterceptionOverlayContent(
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
-                    PrimaryButton(text = "I'm here to buy something planned", onClick = onContinuePlanned, modifier = Modifier.fillMaxWidth())
+                    if (onLeave == null) {
+                        PrimaryButton(text = "I'm here to buy something planned", onClick = onContinuePlanned, modifier = Modifier.fillMaxWidth())
+                    } else {
+                        SecondaryButton(text = "I'm here to buy something planned", onClick = onContinuePlanned, modifier = Modifier.fillMaxWidth())
+                    }
                     SecondaryButton(text = "Just browsing, let me through", onClick = onContinueBrowsing, modifier = Modifier.fillMaxWidth())
                 }
             }

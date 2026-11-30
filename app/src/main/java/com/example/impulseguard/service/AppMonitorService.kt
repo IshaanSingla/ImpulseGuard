@@ -20,7 +20,8 @@ import com.example.impulseguard.MainActivity
 import com.example.impulseguard.R
 import com.example.impulseguard.data.ForegroundResult
 import com.example.impulseguard.domain.ForegroundEvent
-import com.example.impulseguard.domain.latestForeground
+import com.example.impulseguard.domain.UsageKind
+import com.example.impulseguard.domain.resolveForeground
 import com.example.impulseguard.domain.usageLookbackMillis
 import com.example.impulseguard.model.trailingStreak
 import com.example.impulseguard.permissions.PermissionsHelper
@@ -57,7 +58,7 @@ class AppMonitorService : LifecycleService() {
         super.onCreate()
         promoteToForeground()
 
-        screenReceiver = ScreenStateReceiver(onScreenOn = ::startPolling, onScreenOff = ::onScreenOff).also {
+        screenReceiver = ScreenStateReceiver(onScreenOn = ::onScreenOn, onScreenOff = ::onScreenOff).also {
             ContextCompat.registerReceiver(
                 this,
                 it,
@@ -106,15 +107,24 @@ class AppMonitorService : LifecycleService() {
         }
     }
 
+    private fun onScreenOn() {
+        // The CPU may have slept for hours; make every "today"/"this month" figure re-read the clock.
+        repository.onClockMaybeChanged()
+        startPolling()
+    }
+
     private fun onScreenOff() {
         pollingJob?.cancel()
         pollingJob = null
+        val offAt = System.currentTimeMillis()
         lifecycleScope.launch(Dispatchers.Default) {
             stateLock.withLock {
                 // The phone went down — whatever session was open has ended.
                 repository.closeOpenSessions()
                 currentForeground = null
-                lastPollAt = null
+                // Not null: a null would make the next poll look back an hour and re-find
+                // the app used before locking, counting every unlock as a fresh open.
+                lastPollAt = offAt
             }
             withContext(Dispatchers.Main) { OverlayController.dismiss() }
         }
@@ -133,10 +143,11 @@ class AppMonitorService : LifecycleService() {
         val now = System.currentTimeMillis()
         val detected = detectForeground(now)
         lastPollAt = now
-        if (detected == null || detected == currentForeground) return@withLock
+        if (detected == currentForeground) return@withLock
         currentForeground = detected
 
-        // The pause screen is about one app — leaving that app takes it down.
+        // The pause screen is about one app — leaving that app (to anything, or to
+        // nothing at all) takes it down.
         withContext(Dispatchers.Main) {
             val showingFor = OverlayController.showingFor
             if (showingFor != null && showingFor != detected) OverlayController.dismiss()
@@ -149,21 +160,27 @@ class AppMonitorService : LifecycleService() {
         }
     }
 
+    /** The app in front now, or null if none (lock screen, app swiped away, …). */
     private fun detectForeground(now: Long): String? {
         val usm = getSystemService(UsageStatsManager::class.java)
         val lookback = usageLookbackMillis(now, lastPollAt, INITIAL_LOOKBACK_MS, LOOKBACK_OVERLAP_MS)
-        val events = usm.queryEvents(now - lookback, now) ?: return null
+        val events = usm.queryEvents(now - lookback, now) ?: return currentForeground
         val found = ArrayList<ForegroundEvent>()
         val event = UsageEvents.Event()
         while (events.hasNextEvent()) {
             events.getNextEvent(event)
-            // ACTIVITY_RESUMED (API 29+) has the same value as the older MOVE_TO_FOREGROUND.
-            @Suppress("DEPRECATION")
-            if (event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND) {
-                found += ForegroundEvent(event.packageName, event.timeStamp)
-            }
+            val kind = usageKind(event.eventType) ?: continue
+            found += ForegroundEvent(event.packageName, event.timeStamp, kind, event.className)
         }
-        return latestForeground(found)
+        return resolveForeground(currentForeground, found)
+    }
+
+    @Suppress("DEPRECATION") // MOVE_TO_* share values with ACTIVITY_RESUMED/PAUSED (API 29+)
+    private fun usageKind(type: Int): UsageKind? = when (type) {
+        UsageEvents.Event.MOVE_TO_FOREGROUND -> UsageKind.RESUMED
+        UsageEvents.Event.MOVE_TO_BACKGROUND, EVENT_ACTIVITY_STOPPED -> UsageKind.PAUSED
+        EVENT_SCREEN_NON_INTERACTIVE, EVENT_KEYGUARD_SHOWN -> UsageKind.SCREEN_LOCKED
+        else -> null
     }
 
     private fun promoteToForeground() {
@@ -208,6 +225,11 @@ class AppMonitorService : LifecycleService() {
         private const val POLL_INTERVAL_MS = 2_500L
         private const val INITIAL_LOOKBACK_MS = 60 * 60_000L
         private const val LOOKBACK_OVERLAP_MS = 10_000L
+
+        // UsageEvents.Event constants that are newer than minSdk 26; the values are stable.
+        private const val EVENT_SCREEN_NON_INTERACTIVE = 16 // API 28
+        private const val EVENT_KEYGUARD_SHOWN = 17 // API 28
+        private const val EVENT_ACTIVITY_STOPPED = 23 // API 29
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(context, Intent(context, AppMonitorService::class.java))

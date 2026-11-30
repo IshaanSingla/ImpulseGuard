@@ -26,6 +26,7 @@ import com.example.impulseguard.model.PurchaseTag
 import com.example.impulseguard.model.Tab
 import com.example.impulseguard.model.formatRupees
 import com.example.impulseguard.model.tagLabel
+import com.example.impulseguard.model.timeAgoLabel
 import com.example.impulseguard.ui.components.CardKicker
 import com.example.impulseguard.ui.components.IconBadge
 import com.example.impulseguard.ui.components.OrganicCard
@@ -158,7 +159,7 @@ fun HomeTab(state: ImpulseViewModel) {
                 IconBadge(entry.initial, Accent200, Accent800, size = 30.dp, fontSize = 12.sp)
                 Column(modifier = Modifier.weight(1f)) {
                     Text("${entry.appName} · ₹${formatRupees(entry.amount)}", fontFamily = FigtreeFamily, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, color = ColorText)
-                    Text(entry.timeAgo, fontFamily = FigtreeFamily, fontSize = 11.5.sp, color = ColorText.copy(alpha = 0.6f))
+                    Text(timeAgoLabel(entry.timestamp, state.now), fontFamily = FigtreeFamily, fontSize = 11.5.sp, color = ColorText.copy(alpha = 0.6f))
                 }
                 OrganicTag(tagLabel(entry.tag), tagStyle(entry.tag))
             }

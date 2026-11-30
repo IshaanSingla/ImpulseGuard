@@ -10,7 +10,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [WatchedAppEntity::class, SessionEntity::class, PurchaseLogEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -27,7 +27,7 @@ abstract class AppDatabase : RoomDatabase() {
         fun get(context: Context): AppDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, NAME)
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }
             }
@@ -71,6 +71,15 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_purchase_log_timestamp` ON `purchase_log` (`timestamp`)")
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_purchase_log_sessionId` ON `purchase_log` (`sessionId`)")
         db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_purchase_log_dedupeKey` ON `purchase_log` (`dedupeKey`)")
+    }
+}
+
+/** v2 → v3: sessions.recovered — orphaned sessions closed on restart don't count as wins. */
+val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `sessions` ADD COLUMN `recovered` INTEGER NOT NULL DEFAULT 0")
+        // Before v3, recovery closed orphans at their own start time — mark those too.
+        db.execSQL("UPDATE `sessions` SET `recovered` = 1 WHERE `endTime` = `startTime`")
     }
 }
 

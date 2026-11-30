@@ -85,8 +85,11 @@ class ImpulseViewModel(application: Application) : AndroidViewModel(application)
     var logSheet by mutableStateOf<LogSheetState?>(null)
         private set
 
-    // Ticks once a minute so "paused for today" lifts at midnight without a write.
-    private var now by mutableLongStateOf(System.currentTimeMillis())
+    // Ticks once a minute so "paused for today" lifts at midnight without a write, and
+    // "x min ago" labels stay current. Also refreshed on every resume: the ticker's
+    // delay stops during deep sleep, so it alone can be days behind.
+    var now by mutableLongStateOf(System.currentTimeMillis())
+        private set
 
     val streakCurrentRun: Int get() = trailingStreak(last10)
     val isPaused: Boolean get() = settings.isPaused(now)
@@ -120,6 +123,8 @@ class ImpulseViewModel(application: Application) : AndroidViewModel(application)
 
     /** Grants happen in system Settings; called whenever the app returns to the foreground. */
     fun refreshPermissions() {
+        now = System.currentTimeMillis()
+        repo.onClockMaybeChanged()
         val whyOpen = permissions.associate { it.id to it.whyOpen }
         permissions = buildPermissionItems(getApplication(), whyOpen)
         refreshInstalled()
@@ -275,5 +280,12 @@ private fun buildPermissionItems(context: Context, whyOpenById: Map<String, Bool
         granted = PermissionsHelper.hasNotificationListenerAccess(context),
         whyOpen = whyOpenById["notif"] ?: false,
         why = "Reads payment-confirmation notifications only, on-device, to auto-log purchases instead of asking you every time.",
+    ),
+    PermissionItem(
+        id = "battery",
+        name = "Unrestricted battery",
+        granted = PermissionsHelper.isIgnoringBatteryOptimizations(context),
+        whyOpen = whyOpenById["battery"] ?: false,
+        why = "Battery saver and phone-maker cleaners kill background watchers. Without this, tracking can silently stop and your numbers go wrong.",
     ),
 )

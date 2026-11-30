@@ -95,10 +95,21 @@ class MigrationTest {
         db.close()
     }
 
+    @Test fun v2ToV3MarksOldRecoveredSessions() {
+        createV1WithData()
+        helper.runMigrationsAndValidate(dbName, 2, true, MIGRATION_1_2).close()
+        val db = helper.runMigrationsAndValidate(dbName, 3, true, MIGRATION_2_3)
+        db.query("SELECT COUNT(*) FROM sessions WHERE recovered = 1 AND endTime != startTime").use {
+            it.moveToFirst()
+            assertEquals(0, it.getInt(0))
+        }
+        db.close()
+    }
+
     @Test fun roomOpensTheMigratedDatabaseAndReadsIt() = runBlocking {
         createV1WithData()
         val room = Room.databaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java, dbName)
-            .addMigrations(MIGRATION_1_2)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
             .build()
         try {
             val apps = room.watchedAppDao().observeAll().first().associateBy { it.packageName }

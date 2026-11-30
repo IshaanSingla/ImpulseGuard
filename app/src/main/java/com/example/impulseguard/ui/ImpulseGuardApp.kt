@@ -84,6 +84,8 @@ fun ImpulseGuardApp() {
                             streakCurrentRun = state.streakCurrentRun,
                             onContinuePlanned = state::dismissPreview,
                             onContinueBrowsing = state::dismissPreview,
+                            pauseSeconds = decision.pauseSeconds,
+                            onLeave = state::dismissPreview,
                         )
                     }
                 }

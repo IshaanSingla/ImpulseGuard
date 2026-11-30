@@ -1,5 +1,6 @@
 package com.example.impulseguard.permissions
 
+import android.annotation.SuppressLint
 import android.app.AppOpsManager
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
@@ -7,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.os.Process
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
@@ -30,6 +32,9 @@ object PermissionsHelper {
 
     fun hasNotificationListenerAccess(context: Context): Boolean =
         context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
+
+    fun isIgnoringBatteryOptimizations(context: Context): Boolean =
+        context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
 
     // Most specific screen first. Some OEM builds don't implement the per-app
     // variants, and an unhandled intent would otherwise crash on a single tap.
@@ -58,6 +63,13 @@ object PermissionsHelper {
         add(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         add(appDetails(context))
     }
+
+    @SuppressLint("BatteryLife") // Keeping the watcher alive is this app's core function.
+    fun batteryOptimizationIntents(context: Context): List<Intent> = listOf(
+        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, packageUri(context)),
+        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+        appDetails(context),
+    )
 
     /** Opens the first candidate the device can handle. Returns false if none could be opened. */
     fun launchFirstAvailable(context: Context, candidates: List<Intent>): Boolean {

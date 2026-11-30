@@ -6,6 +6,7 @@ import com.example.impulseguard.testing.TestEnv
 import com.example.impulseguard.testing.TestEnv.Companion.FOOD
 import com.example.impulseguard.testing.TestEnv.Companion.LAUNCHER
 import com.example.impulseguard.testing.TestEnv.Companion.SHOP
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -171,6 +172,15 @@ class SessionLifecycleTest {
         repo.recoverOrphanedSessions()
         // The old behaviour closed it "now", so a rent payment a moment later was blamed on Zomato.
         assertNull(repo.findSessionForPayment())
+    }
+
+    @Test fun recoveredOrphanIsNeitherAWinNorALoss() = runBlocking {
+        repo.onForegroundAppChanged(FOOD)
+        env.fakeClock.advance(60_000)
+        repo.recoverOrphanedSessions()
+        // We don't know if a purchase followed, so it mustn't inflate streak or "₹ saved".
+        assertEquals(List<Boolean?>(10) { null }, repo.streakOutcomes.first())
+        assertEquals(0, repo.savedThisMonth().first())
     }
 
     @Test fun recoveryWithNoOrphansReportsZero() = runBlocking {
