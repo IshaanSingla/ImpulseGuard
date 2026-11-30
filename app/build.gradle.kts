@@ -5,13 +5,13 @@ plugins {
 }
 
 android {
-    namespace = "com.example.impulseguard"
+    namespace = "io.github.ishaansingla.impulseguard"
     compileSdk {
         version = release(37)
     }
 
     defaultConfig {
-        applicationId = "com.example.impulseguard"
+        applicationId = "io.github.ishaansingla.impulseguard"
         minSdk = 26
         targetSdk = 37
         versionCode = 1

@@ -114,5 +114,5 @@ Onboarding with and without grants → Home → add Chrome via the Apps tab → 
 
 ## Still open (needs your decision)
 
-- **Package name is `com.example.impulseguard`.** The Play Store rejects `com.example.*`. Changing it makes Android treat the app as a brand-new install, so existing data on your phone would be lost.
+- ~~Package name `com.example.impulseguard`~~ — renamed to `io.github.ishaansingla.impulseguard` (app ID, namespace and Kotlin packages). Installs under the old ID are a separate app: uninstall it after installing the new one.
 - "Smarter tracking" (reading payment notifications) is unit-tested, but it hasn't been checked against real UPI and bank notifications on your phone.
