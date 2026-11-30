@@ -3,6 +3,7 @@ package com.example.impulseguard.data
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.impulseguard.model.AppCategory
 import com.example.impulseguard.model.PurchaseTag
+import com.example.impulseguard.model.DefaultWatchedApps
 import com.example.impulseguard.testing.TestEnv
 import com.example.impulseguard.testing.TestEnv.Companion.FOOD
 import com.example.impulseguard.testing.TestEnv.Companion.LAUNCHER
@@ -173,9 +174,9 @@ class StatsTest {
         val fresh = TestEnv()
         try {
             fresh.repo.seedDefaultAppsOnce()
-            assertEquals(4, fresh.repo.watchedApps.first().size)
+            assertEquals(DefaultWatchedApps.CATALOG.size, fresh.repo.watchedApps.first().size)
             fresh.repo.seedDefaultAppsOnce()
-            assertEquals(4, fresh.repo.watchedApps.first().size)
+            assertEquals(DefaultWatchedApps.CATALOG.size, fresh.repo.watchedApps.first().size)
         } finally {
             fresh.close()
         }
